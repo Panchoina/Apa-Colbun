@@ -15,6 +15,8 @@ from ultralytics import YOLO
 import pygame
 # Componente de la barra de reproduccion
 from Componentes.Reproductor import Reproductor
+# Componente de la Cámara en vivo
+from Componentes.Camara import Camara
 import os
 # Base de las carpetas
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -38,7 +40,7 @@ except ImportError:
 # URL de la cámara IP (ej. app IP Webcam en celular). Si no hay cámara activa, el sistema conmuta automáticamente al video de respaldo.
 URL_CAMARA = "http://192.168.1.82:8080/video"
 # Video que se reproduce cuando la cámara IP no está conectada
-VIDEO_RESPALDO = "Video de gato.mp4"
+VIDEO_RESPALDO = "Aves.mp4"
 INTERVALO_RECONEXION = 3
 UMBRAL_CONFIANZA = 0.70
 INTERVALO_REGISTRO = 5  # segundos por clase detectada
@@ -939,69 +941,34 @@ class PanelAves:
 
     # ---------- hilo de detección ----------
     def _worker_video(self, stop):
-        cap = None
-        fallback = None
-
         try:
-            fallback = cv2.VideoCapture(VIDEO_RESPALDO)
+            # Crear el componente encargado de obtener los fotogramas.
+            camara = Camara(
+                url=self.url_camara,
+                video_respaldo=VIDEO_RESPALDO,
+                intervalo_reconexion=INTERVALO_RECONEXION
+            )
 
-            if not fallback.isOpened():
-                with self._frame_lock:
-                    self._estado_video = "error"
-                return
+            # Recibir fotogramas de la cámara IP o del video de respaldo.
+            for frame, estado in camara.iterar_frames(stop):
 
-            proximo_intento = 0.0
-
-            while not stop.is_set():
-
-                # Intentar conectar o reconectar la cámara IP (si está definida)
-                if self.url_camara and cap is None and time.monotonic() >= proximo_intento:
-                    candidato = cv2.VideoCapture(self.url_camara, cv2.CAP_FFMPEG)
-
-                    if candidato.isOpened():
-                        cap = candidato
-                    else:
-                        candidato.release()
-                        proximo_intento = time.monotonic() + INTERVALO_RECONEXION
-
-                # Seleccionar la fuente de video
-                if cap is not None:
-                    ret, frame = cap.read()
-
-                    if not ret or frame is None:
-                        cap.release()
-                        cap = None
-                        proximo_intento = time.monotonic() + INTERVALO_RECONEXION
-                        continue
-
-                    estado = "connected"
-
-                else:
-                    ret, frame = fallback.read()
-
-                    if not ret:
-                        fallback.set(cv2.CAP_PROP_POS_FRAMES, 0)
-                        ret, frame = fallback.read()
-
-                    if not ret or frame is None:
-                        time.sleep(0.05)
-                        continue
-
-                    estado = "fallback"
-
-                # Inferencia
+                # YOLO sigue ejecutándose aquí, por ahora.
                 resultado = self.model(frame, verbose=False)[0]
                 detecciones = sv.Detections.from_ultralytics(resultado)
 
-                # Filtrar por confianza
+                # Filtrar por confianza.
                 if detecciones.confidence is not None:
-                    detecciones = detecciones[detecciones.confidence > self.umbral]
+                    detecciones = detecciones[
+                        detecciones.confidence > self.umbral
+                    ]
 
-                # Con el modelo COCO estándar, conservar solo "bird".
-                # Si el modelo es personalizado y sus clases son especies,
-                # se consideran objetivo todas las clases de ese modelo.
+                # Identificar si el modelo utiliza una clase genérica de ave.
                 nombres = self.model.names
-                nombres_valores = nombres.values() if isinstance(nombres, dict) else nombres
+                nombres_valores = (
+                    nombres.values()
+                    if isinstance(nombres, dict)
+                    else nombres
+                )
 
                 tiene_clase_ave_generica = any(
                     str(nombre).lower() in {"bird", "ave", "aves"}
@@ -1012,21 +979,32 @@ class PanelAves:
                     ids_aves = [
                         int(class_id)
                         for class_id, nombre in (
-                            nombres.items() if isinstance(nombres, dict) else enumerate(nombres)
+                            nombres.items()
+                            if isinstance(nombres, dict)
+                            else enumerate(nombres)
                         )
                         if str(nombre).lower() in {"bird", "ave", "aves"}
                     ]
 
                     if detecciones.class_id is not None:
                         detecciones = detecciones[
-                            [int(class_id) in ids_aves for class_id in detecciones.class_id]
+                            [
+                                int(class_id) in ids_aves
+                                for class_id in detecciones.class_id
+                            ]
                         ]
 
-                # Crear etiquetas
+                # Crear etiquetas y registrar detecciones.
                 etiquetas = []
 
-                if detecciones.class_id is not None and detecciones.confidence is not None:
-                    for class_id, confianza in zip(detecciones.class_id, detecciones.confidence):
+                if (
+                    detecciones.class_id is not None
+                    and detecciones.confidence is not None
+                ):
+                    for class_id, confianza in zip(
+                        detecciones.class_id,
+                        detecciones.confidence
+                    ):
                         nombre = self.model.names[int(class_id)]
 
                         if str(nombre).lower() == "bird":
@@ -1034,30 +1012,43 @@ class PanelAves:
 
                         etiquetas.append(f"{nombre} {confianza:.2f}")
 
-                        # Registrar la clase con un intervalo mínimo
+                        # Registrar cada clase respetando el intervalo.
                         ahora = time.monotonic()
                         clave = str(nombre)
 
-                        if ahora - self._ultimo_registro.get(clave, 0) >= self.intervalo_registro:
+                        if (
+                            ahora - self._ultimo_registro.get(clave, 0)
+                            >= self.intervalo_registro
+                        ):
                             self._ultimo_registro[clave] = ahora
                             hora = datetime.datetime.now().strftime("%H:%M:%S")
 
                             with self._frame_lock:
                                 self.historial.append((hora, clave))
 
-                            # La narración debe ejecutarse en el hilo de la interfaz
-                            self.app.after(0, self.hablar, f"{self.t('detected')} {clave}")
+                            # La narración se solicita al hilo de Tkinter.
+                            self.app.after(
+                                0,
+                                self.hablar,
+                                f"{self.t('detected')} {clave}"
+                            )
 
-                # Dibujar las detecciones
-                anotado = self.box_annotator.annotate(scene=frame.copy(), detections=detecciones)
+                # Dibujar las detecciones sobre el fotograma.
+                anotado = self.box_annotator.annotate(
+                    scene=frame.copy(),
+                    detections=detecciones
+                )
+
                 anotado = self.label_annotator.annotate(
-                    scene=anotado, detections=detecciones, labels=etiquetas
+                    scene=anotado,
+                    detections=detecciones,
+                    labels=etiquetas
                 )
 
                 if stop.is_set():
                     break
 
-                # Publicar el último fotograma para la interfaz
+                # Publicar el fotograma para que la interfaz lo muestre.
                 with self._frame_lock:
                     self._frame_anotado = anotado
                     self._estado_video = estado
@@ -1067,13 +1058,6 @@ class PanelAves:
 
             with self._frame_lock:
                 self._estado_video = "error"
-
-        finally:
-            if cap is not None:
-                cap.release()
-
-            if fallback is not None:
-                fallback.release()
 
     def run(self):
         self.app.mainloop()
