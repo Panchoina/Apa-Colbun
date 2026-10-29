@@ -11,13 +11,24 @@ import ttkbootstrap as ttk
 from PIL import Image, ImageTk
 from ttkbootstrap.constants import *
 from ultralytics import YOLO
-
+# Para los sonidos
+import pygame
+# Componente de la barra de reproduccion
+from Componentes.Reproductor import Reproductor
 import os
 # Base de las carpetas
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 # Imagenes
 CARPETA_IMAGENES = os.path.join(BASE_DIR, "Style/Image")
+# Sonidos
+CARPETA_SONIDOS = os.path.join(BASE_DIR, "Style", "Sound")
 
+# Inicializar el sistema de audio
+try:
+    pygame.mixer.init()
+    print("[OK] Sistema de audio inicializado")
+except pygame.error as e:
+    print(f"[ERROR] No se pudo inicializar el audio: {e}")
 try:                      # Narración opcional: pip install pyttsx3
     import pyttsx3
 except ImportError:
@@ -172,6 +183,11 @@ def obtener_ruta_imagen(nombre_archivo):
         return ruta
     # si no, pues no
     return None
+# creamos la ruta de los audios
+def obtener_ruta_sonido(nombre_archivo):
+    ruta = os.path.join(CARPETA_SONIDOS, nombre_archivo)
+    return ruta if os.path.isfile(ruta) else None
+
 def cargar_catalogo():
     # Guardamos las aves en una variable
     registros = obtener_aves()
@@ -286,6 +302,25 @@ class PanelAves:
                 self._imgs[clave] = None
         # mandamos la imagen
         return self._imgs[clave]
+    def reproducir_sonido(self, ave):
+        nombre_archivo = ave.get("audio")
+
+        if not nombre_archivo:
+            self.barra("Esta ave no tiene un sonido registrado.", 3000)
+            return
+
+        ruta = obtener_ruta_sonido(nombre_archivo)
+
+        if not ruta:
+            self.barra(f"No se encontró el sonido: {nombre_archivo}", 3000)
+            return
+
+        try:
+            pygame.mixer.music.load(ruta)
+            pygame.mixer.music.play()
+        except Exception as e:
+            print(f"[ERROR] No se pudo reproducir el sonido: {e}")
+            self.barra("No se pudo reproducir el sonido.", 3000)
 
     def aplicar_tema(self):
         clave = "contraste" if self.contraste else ("oscuro" if self.tema == "oscuro" else "normal")
@@ -362,21 +397,6 @@ class PanelAves:
 
         threading.Thread(target=run, daemon=True).start()
 
-    def reproducir_sonido(self, ave):
-        """Reproduce el audio cargado del ave (.wav en Windows); si no hay, emite un pitido."""
-        try:
-            import winsound
-            ruta = ave.get("audio", "")
-            if ruta.lower().endswith(".wav") and os.path.exists(ruta):
-                winsound.PlaySound(ruta, winsound.SND_FILENAME | winsound.SND_ASYNC)
-            else:
-                threading.Thread(
-                    target=lambda: [winsound.Beep(fr, 120) for fr in (1800, 2200, 1800, 2600)],
-                    daemon=True).start()
-        except ImportError:
-            pass
-        if self.subtitulos:
-            self.barra(f"🔊 [{self.nombre(ave)}: {self.t('sound_cap')}]", 4000)
 
     def registrar(self, ave):
         self.historial.append((datetime.datetime.now().strftime("%H:%M:%S"), self.nombre(ave)))
@@ -542,8 +562,16 @@ class PanelAves:
         ttk.Button(der, text=self.t("listen"), bootstyle="primary",
                    command=lambda: self.hablar(f"{self.nombre(ave)}. {self.descripcion(ave)}", True)
                    ).pack(fill=X, pady=4)
-        ttk.Button(der, text=self.t("play"), bootstyle="info",
-                   command=lambda: self.reproducir_sonido(ave)).pack(fill=X, pady=4)
+        # Reproductor de sonido del ave
+        ruta_audio = obtener_ruta_sonido(ave.get("audio", ""))
+
+        reproductor = Reproductor(
+            parent=der,
+            ruta_audio=ruta_audio,
+            fuente=self.f
+        )
+
+        reproductor.construir()
         ttk.Button(der, text=self.t("register"), bootstyle="success-outline",
                    command=registrar).pack(fill=X, pady=4)
 
