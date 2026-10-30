@@ -1,22 +1,22 @@
 import datetime
 import os
-import threading
-import time
 import tkinter as tk
 from tkinter import filedialog
 
-import cv2
-import supervision as sv
 import ttkbootstrap as ttk
 from PIL import Image, ImageTk
 from ttkbootstrap.constants import *
-from ultralytics import YOLO
-# Para los sonidos
+# Libreria para los sonidos
 import pygame
+# Conexion con la DB
+from Negocio.Database import obtener_conexion
 # Componente de la barra de reproduccion
 from Componentes.Reproductor import Reproductor
 # Componente de la Cámara en vivo
-from Componentes.Camara import Camara
+from Componentes.Camara import VentanaCamara
+# Traer los avistamientos
+from Negocio.Historial import obtener_historial
+
 import os
 # Base de las carpetas
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -40,7 +40,7 @@ except ImportError:
 # URL de la cámara IP (ej. app IP Webcam en celular). Si no hay cámara activa, el sistema conmuta automáticamente al video de respaldo.
 URL_CAMARA = "http://192.168.1.82:8080/video"
 # Video que se reproduce cuando la cámara IP no está conectada
-VIDEO_RESPALDO = "Aves.mp4"
+VIDEO_RESPALDO = os.path.join(BASE_DIR, "Aves.mp4")
 INTERVALO_RECONEXION = 3
 UMBRAL_CONFIANZA = 0.70
 INTERVALO_REGISTRO = 5  # segundos por clase detectada
@@ -141,9 +141,7 @@ TEXTOS = {
 
 # Datos editables desde el panel de administrador.
 # Nombre/descripcion vacíos = se usan los textos por defecto del idioma activo.
-# Conexion con la DB
-from Negocio.Database import obtener_conexion
-
+# FUNCION PARA OBTENER LAS AVES GUARDADAS EN LA DB
 def obtener_aves():
     # Consulta para traer los datos de las aves
     consulta = """
@@ -220,7 +218,6 @@ class PanelAves:
         self.contraste = self.narrar = self.subtitulos = False
         self.vista, self.ave_actual, self.admin = "inicio", None, False
         self.historial = []            # [(hora, nombre_especie)]
-        self.en_vivo, self._job = False, None
         self._hablando = self._aviso_tts = False
         self._tema = None
         self._barra_job = None
@@ -234,7 +231,7 @@ class PanelAves:
         x = (self.app.winfo_screenwidth() - w) // 2
         y = (self.app.winfo_screenheight() - h) // 2
         self.app.geometry(f"{w}x{h}+{x}+{y}")
-
+        self.app.protocol("WM_DELETE_WINDOW", self.cerrar_app)
         # Variables de la configuración (persisten entre vistas)
         self.v_lang = tk.StringVar(value=self.lang)
         self.v_escala = tk.StringVar(value=str(self.escala))
@@ -250,19 +247,8 @@ class PanelAves:
         self.root = tk.Frame(self.app)
         self.root.pack(fill=BOTH, expand=YES)
 
-        # ---------- Motor de detección ----------
-        # Modelo cargado: 'yolo26n.pt' (descargado automáticamente) o 'yolov8n.pt'
-        self.model = YOLO("best.pt")
-        self.box_annotator = sv.RoundBoxAnnotator()
-        self.label_annotator = sv.LabelAnnotator()
-
-        # Comunicación segura entre el hilo de detección y la interfaz
-        self._frame_lock = threading.Lock()
-        self._frame_anotado = None
-        self._estado_video = "idle"
-        self._video_thread = None
-        self._video_stop = threading.Event()
-        self._ultimo_registro = {}
+        # Referencia a la ventana independiente de cámara (Ventana de la Cámara en vivo, la dejamos en none para que no inicie con el programa).
+        self.ventana_camara = None
 
         self.aplicar_tema()
         self.construir()
@@ -405,9 +391,8 @@ class PanelAves:
 
     # ---------- navegación ----------
     def ir(self, vista, ave=None):
-        self.detener_vivo()
         if not vista.startswith("admin"):
-            self.admin = False                      # al salir del panel se cierra la sesión
+            self.admin = False
         elif vista != "admin_login" and not self.admin:
             vista = "admin_login"
         self.vista, self.ave_actual = vista, ave
@@ -456,7 +441,10 @@ class PanelAves:
                  font=self.f(9)).pack(anchor="w")
 
         boton("⚙", "config", "settings", RIGHT)
-        boton("▶", "envivo", "live", RIGHT)
+        # Boton de la cámara
+        b_camara = ttk.Button(h, text="▶", bootstyle="secondary-link", width=3, command=self.abrir_camara)
+        b_camara.pack(side=RIGHT, padx=2)
+        self.tooltip(b_camara, self.t("live"))
         boton("📢", "sonidos", "sounds", RIGHT)
         boton("🕒", "historial", "history", RIGHT)
 
@@ -580,25 +568,71 @@ class PanelAves:
     # ---------- vista: historial ----------
     def vista_historial(self):
         p, c = self.p, self.contenido
-        if not self.historial:
-            tk.Label(c, text="🕒\n" + self.t("empty"), bg=p["BG"], fg=p["MUTED"],
-                     font=self.f(13)).pack(expand=YES)
+        # Consultar todos los avistamientos de PostgreSQL
+        historial = obtener_historial()
+        # Si no hay historial
+        if not historial:
+            # Mandamos mensaje de que no hay registros
+            tk.Label(c, text="🕒\n" + self.t("empty"), bg=p["BG"], fg=p["MUTED"], font=self.f(13) ).pack(expand=YES)
+            # Retornamos y no hacemos nada
             return
-        tabla = ttk.Treeview(c, columns=("hora", "especie"), show="headings", bootstyle="primary")
+        # Hacemos una tabla para mostrar los datos
+        tabla = ttk.Treeview(
+            c,
+            columns=("fecha", "hora", "especie", "cientifico", "confianza"),
+            show="headings",
+            bootstyle="primary"
+        )
+        # Titulos de la tabla
+        tabla.heading("fecha", text="Fecha")
         tabla.heading("hora", text=self.t("time"))
         tabla.heading("especie", text=self.t("species"))
-        tabla.column("hora", width=140, anchor="center")
-        tabla.column("especie", anchor="w")
-        for hora, especie in reversed(self.historial):
-            tabla.insert("", END, values=(hora, str(especie)))
-        tabla.pack(fill=BOTH, expand=YES)
+        tabla.heading("cientifico", text="Nombre científico")
+        tabla.heading("confianza", text="Confianza")
 
+        tabla.column("fecha", width=110, anchor="center")
+        tabla.column("hora", width=100, anchor="center")
+        tabla.column("especie", width=180, anchor="w")
+        tabla.column("cientifico", width=200, anchor="w")
+        tabla.column("confianza", width=100, anchor="center")
+        # Recorremos los registros de la db; lo guardamos en una tupla; y despues lo insertamos en la tabla.
+        for registro in historial:
+            (
+                nombre,
+                nombre_cientifico,
+                confianza,
+                ruta_imagen,
+                anio,
+                mes,
+                dia,
+                hora,
+                minuto,
+                segundo
+            ) = registro
+            # Unimos la fecha
+            fecha = f"{dia:02d}/{mes:02d}/{anio}"
+            hora_registro = f"{hora:02d}:{minuto:02d}:{segundo:02d}"
+            # Insertamos los datos en la tabla
+            tabla.insert(
+                "",
+                END,
+                values=(
+                    fecha,
+                    hora_registro,
+                    nombre,
+                    nombre_cientifico or "Sin información",
+                    f"{float(confianza):.2f}%"
+                )
+            )
+        tabla.pack(fill=BOTH, expand=YES)
+        # ESTA FUNCION NO HACE NADA
         def limpiar():
+            # Por ahora solo limpia los registros temporales de la interfaz.
+            # No elimina los datos de PostgreSQL.
             self.historial.clear()
             self.construir()
-
-        ttk.Button(c, text=self.t("clear"), bootstyle="danger-outline",
-                   command=limpiar).pack(anchor="e", pady=(10, 0))
+        # BOTON PARA LIMPIAR LOS REGISTROS
+        ttk.Button(c, text=self.t("clear"), bootstyle="danger-outline", command=limpiar).pack(anchor="e", pady=(10, 0))
 
     # ---------- vista: sonidos ----------
     def vista_sonidos(self):
@@ -615,97 +649,36 @@ class PanelAves:
                        command=lambda a=ave: self.reproducir_sonido(a)).pack(side=RIGHT, padx=12)
 
     # ---------- vista: cámara en vivo ----------
-    def vista_envivo(self):
-        p, c = self.p, self.contenido
-        c.columnconfigure(0, weight=3)
-        c.columnconfigure(1, weight=1)
-        c.rowconfigure(0, weight=1)
-
-        cam = tk.Frame(c, bg="#0B0F14", highlightthickness=1, highlightbackground=p["BORDER"])
-        cam.grid(row=0, column=0, sticky="nsew", padx=(0, 12))
-        self.lbl_cam = tk.Label(cam, bg="#0B0F14", fg="#C5CDD8", text=self.t("cam_idle"),
-                                font=self.f(12))
-        self.lbl_cam.pack(fill=BOTH, expand=YES)
-        self.lbl_estado_video = tk.Label(cam, text="Detección detenida", bg="#0B0F14",
-                                         fg="#C5CDD8", font=self.f(9))
-        self.lbl_estado_video.pack(fill=X)
-        self.btn_vivo = ttk.Button(cam, text=self.t("start"), bootstyle="success",
-                                   command=self.alternar_vivo)
-        self.btn_vivo.pack(side=BOTTOM, pady=12)
-
-        panel = tk.Frame(c, bg=p["SURFACE"], highlightthickness=1, highlightbackground=p["BORDER"])
-        panel.grid(row=0, column=1, sticky="nsew")
-        tk.Label(panel, text=self.t("last_det"), bg=p["SURFACE"], fg=p["TEXT"],
-                 font=self.f(11, True)).pack(anchor="w", padx=12, pady=(12, 6))
-        self.lista_vivo = tk.Listbox(panel, bg=p["SURFACE"], fg=p["TEXT"], font=self.f(10),
-                                     relief="flat", highlightthickness=0, activestyle="none",
-                                     selectbackground=p["ACCENT"])
-        self.lista_vivo.pack(fill=BOTH, expand=YES, padx=12, pady=(0, 12))
-
-        self.refrescar_vivo()
-
-    def refrescar_vivo(self):
-        if self.vista != "envivo":
+    def abrir_camara(self):
+        # Si la ventana ya existe, simplemente la mostramos.
+        if (
+            self.ventana_camara is not None
+            and self.ventana_camara.ventana.winfo_exists()
+        ):
+            self.ventana_camara.ventana.lift()
+            self.ventana_camara.ventana.focus_force()
             return
-        if self._job:                      # evita bucles duplicados
-            self.app.after_cancel(self._job)
-            self._job = None
+        # Itentamos abrir la ventana de la cámara en vivo
+        try:
+            self.ventana_camara = VentanaCamara(
+                # Mandamos variables necesarias para usarlas en Camara.py
+                parent=self.app,
+                # Mandamos la url de la cámara
+                url=self.url_camara,
+                # Mandamos el video de respaldo
+                video_respaldo=VIDEO_RESPALDO,
+                umbral=self.umbral,
+                intervalo_registro=self.intervalo_registro
+            )
+        # Mensaje de error
+        except Exception as error:
+            print(f"[ERROR] No se pudo abrir la cámara: {error}")
+            self.barra("No se pudo abrir la ventana de cámara.", 3500)
 
-        with self._frame_lock:
-            frame = self._frame_anotado.copy() if self._frame_anotado is not None else None
-            estado = self._estado_video
-            historial = list(self.historial[-8:])
-
-        if frame is not None:
-            ancho = max(320, self.lbl_cam.winfo_width())
-            alto = max(240, self.lbl_cam.winfo_height())
-            frame = cv2.resize(frame, (ancho, alto))
-            rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
-            self.photo_vivo = ImageTk.PhotoImage(Image.fromarray(rgb))
-            self.lbl_cam.configure(image=self.photo_vivo, text="")
-        elif estado == "error":
-            self.lbl_cam.configure(image="", text="Error al abrir el video de respaldo")
-        elif not self.en_vivo:
-            self.lbl_cam.configure(image="", text=self.t("cam_idle"))
-
-        if estado == "connected":
-            estado_texto, color = "Cámara conectada | YOLO activo", "#20A464"
-        elif estado == "fallback":
-            estado_texto, color = "Cámara desconectada | Video de respaldo", "#D98E04"
-        elif estado == "error":
-            estado_texto, color = "Error de video", "#E05252"
-        else:
-            estado_texto, color = "Detección detenida", "#C5CDD8"
-        self.lbl_estado_video.configure(text=estado_texto, fg=color)
-
-        self.btn_vivo.configure(text=self.t("stop") if self.en_vivo else self.t("start"),
-                                bootstyle="danger" if self.en_vivo else "success")
-
-        self.lista_vivo.delete(0, END)
-        for hora, especie in reversed(historial):
-            self.lista_vivo.insert(END, f"{hora}   {especie}")
-
-        self._job = self.app.after(50, self.refrescar_vivo)
-
-    def alternar_vivo(self):
-        if self.en_vivo:
-            self.detener_vivo()
-        else:
-            stop = self._video_stop = threading.Event()   # un evento por hilo
-            self.en_vivo = True
-            self._video_thread = threading.Thread(target=self._worker_video, args=(stop,), daemon=True)
-            self._video_thread.start()
-        self.refrescar_vivo()
-
-    def detener_vivo(self):
-        self.en_vivo = False
-        self._video_stop.set()
-        if self._job:
-            self.app.after_cancel(self._job)
-            self._job = None
-        with self._frame_lock:
-            self._frame_anotado = None
-            self._estado_video = "idle"
+    def cerrar_app(self):
+        if (self.ventana_camara is not None and self.ventana_camara.ventana.winfo_exists()):
+            self.ventana_camara.cerrar()
+        self.app.destroy()
 
     # ---------- vista: configuración (menú) ----------
     def vista_config(self):
@@ -938,126 +911,6 @@ class PanelAves:
 
         btn.configure(command=alternar)
         editable(False)
-
-    # ---------- hilo de detección ----------
-    def _worker_video(self, stop):
-        try:
-            # Crear el componente encargado de obtener los fotogramas.
-            camara = Camara(
-                url=self.url_camara,
-                video_respaldo=VIDEO_RESPALDO,
-                intervalo_reconexion=INTERVALO_RECONEXION
-            )
-
-            # Recibir fotogramas de la cámara IP o del video de respaldo.
-            for frame, estado in camara.iterar_frames(stop):
-
-                # YOLO sigue ejecutándose aquí, por ahora.
-                resultado = self.model(frame, verbose=False)[0]
-                detecciones = sv.Detections.from_ultralytics(resultado)
-
-                # Filtrar por confianza.
-                if detecciones.confidence is not None:
-                    detecciones = detecciones[
-                        detecciones.confidence > self.umbral
-                    ]
-
-                # Identificar si el modelo utiliza una clase genérica de ave.
-                nombres = self.model.names
-                nombres_valores = (
-                    nombres.values()
-                    if isinstance(nombres, dict)
-                    else nombres
-                )
-
-                tiene_clase_ave_generica = any(
-                    str(nombre).lower() in {"bird", "ave", "aves"}
-                    for nombre in nombres_valores
-                )
-
-                if tiene_clase_ave_generica:
-                    ids_aves = [
-                        int(class_id)
-                        for class_id, nombre in (
-                            nombres.items()
-                            if isinstance(nombres, dict)
-                            else enumerate(nombres)
-                        )
-                        if str(nombre).lower() in {"bird", "ave", "aves"}
-                    ]
-
-                    if detecciones.class_id is not None:
-                        detecciones = detecciones[
-                            [
-                                int(class_id) in ids_aves
-                                for class_id in detecciones.class_id
-                            ]
-                        ]
-
-                # Crear etiquetas y registrar detecciones.
-                etiquetas = []
-
-                if (
-                    detecciones.class_id is not None
-                    and detecciones.confidence is not None
-                ):
-                    for class_id, confianza in zip(
-                        detecciones.class_id,
-                        detecciones.confidence
-                    ):
-                        nombre = self.model.names[int(class_id)]
-
-                        if str(nombre).lower() == "bird":
-                            nombre = self.t("bird")
-
-                        etiquetas.append(f"{nombre} {confianza:.2f}")
-
-                        # Registrar cada clase respetando el intervalo.
-                        ahora = time.monotonic()
-                        clave = str(nombre)
-
-                        if (
-                            ahora - self._ultimo_registro.get(clave, 0)
-                            >= self.intervalo_registro
-                        ):
-                            self._ultimo_registro[clave] = ahora
-                            hora = datetime.datetime.now().strftime("%H:%M:%S")
-
-                            with self._frame_lock:
-                                self.historial.append((hora, clave))
-
-                            # La narración se solicita al hilo de Tkinter.
-                            self.app.after(
-                                0,
-                                self.hablar,
-                                f"{self.t('detected')} {clave}"
-                            )
-
-                # Dibujar las detecciones sobre el fotograma.
-                anotado = self.box_annotator.annotate(
-                    scene=frame.copy(),
-                    detections=detecciones
-                )
-
-                anotado = self.label_annotator.annotate(
-                    scene=anotado,
-                    detections=detecciones,
-                    labels=etiquetas
-                )
-
-                if stop.is_set():
-                    break
-
-                # Publicar el fotograma para que la interfaz lo muestre.
-                with self._frame_lock:
-                    self._frame_anotado = anotado
-                    self._estado_video = estado
-
-        except Exception as error:
-            print(f"Error durante la detección: {error}")
-
-            with self._frame_lock:
-                self._estado_video = "error"
 
     def run(self):
         self.app.mainloop()
