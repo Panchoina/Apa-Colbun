@@ -10,6 +10,9 @@ import os
 import tkinter as tk
 
 import pygame
+from PIL import ImageTk
+
+from Componentes import Efectos
 
 # Colores por defecto (la interfaz pasa su paleta, así respeta el tema elegido)
 PALETA_BASE = dict(SURFACE="#FFFFFF", HOVER="#E8F5FA", PLACEHOLDER="#E3EAEE", BORDER="#D5DEE4",
@@ -149,13 +152,11 @@ class Reproductor:
         p = self.p
         c = self.boton
         c.delete("all")
-        c.create_oval(4, 4, 64, 64, fill=p["CTA"] if hover else p["ACCENT"], outline="")
-        color = "#FFFFFF" if not hover else "#2B2F33"
-        if self.reproduciendo and not self.pausado:      # símbolo de pausa
-            c.create_rectangle(24, 21, 31, 47, fill=color, outline="")
-            c.create_rectangle(37, 21, 44, 47, fill=color, outline="")
-        else:                                            # símbolo de reproducir
-            c.create_polygon(27, 20, 27, 48, 49, 34, fill=color, outline="")
+        # Botón redondo suavizado: azul (naranja al pasar el mouse) con reproducir o pausa
+        pausa = self.reproduciendo and not self.pausado
+        self._foto_boton = ImageTk.PhotoImage(Efectos.boton_reproducir(
+            60, p["CTA"] if hover else p["ACCENT"], "#2B2F33" if hover else "#FFFFFF", pausa))
+        c.create_image(34, 34, image=self._foto_boton)
 
     def _pintar_barra(self):
         p = self.p
@@ -163,12 +164,18 @@ class Reproductor:
         c.delete("all")
         ancho = max(c.winfo_width(), 120)
         r, cy = 12, 15
-        c.create_line(r, cy, ancho - r, cy, width=12, capstyle="round", fill=p["PLACEHOLDER"])
         frac = 0 if self.duracion <= 0 else min(max(self.valor / self.duracion, 0), 1)
         x = r + frac * (ancho - 2 * r)
-        if frac > 0:
-            c.create_line(r, cy, x, cy, width=12, capstyle="round", fill=p["ACCENT"])
-        c.create_oval(x - 11, cy - 11, x + 11, cy + 11, fill="#FFFFFF", outline=p["ACCENT"], width=3)
+        # Pista gris, avance azul y perilla blanca: todo como imágenes suavizadas
+        fotos = self._fotos_barra = [
+            ImageTk.PhotoImage(Efectos.barra(ancho - 12, 12, p["PLACEHOLDER"])),
+            ImageTk.PhotoImage(Efectos.barra(max(12, int(x)), 12, p["ACCENT"])) if frac > 0 else None,
+            ImageTk.PhotoImage(Efectos.circulo(24, "#FFFFFF", p["ACCENT"], 3)),
+        ]
+        c.create_image(6, cy, anchor="w", image=fotos[0])
+        if fotos[1]:
+            c.create_image(6, cy, anchor="w", image=fotos[1])
+        c.create_image(x, cy, image=fotos[2])
 
     def _pintar_barritas(self):
         p = self.p
@@ -321,6 +328,14 @@ class Reproductor:
 
     def _al_destruir(self, e):
         """Al salir de la ficha del ave, el sonido se detiene."""
+        # Se cancela el refresco pendiente: si quedara programado sobre un widget ya
+        # destruido, Tkinter podría terminar llamando a otra función (ver Efectos.animar)
+        if e.widget is self.contenedor and self._after_id:
+            try:
+                self.contenedor.after_cancel(self._after_id)
+            except Exception:
+                pass
+            self._after_id = None
         if e.widget is self.contenedor and self.reproduciendo and pygame.mixer.get_init():
             try:
                 pygame.mixer.music.stop()

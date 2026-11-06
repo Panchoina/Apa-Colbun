@@ -67,6 +67,17 @@ ES = {
     "score_good": "¡Muy bien! Conoces bien a las aves. 🌟",
     "score_low": "¡Buen intento! Lee sobre esta ave y vuelve a intentarlo. 🐦",
 
+    # ---------- Pasaporte de aves ----------
+    "passport_title": "Tu pasaporte del humedal",
+    "passport_hint": "Acierta {n} de 5 preguntas en la trivia de cada ave para ganar su sello.",
+    "passport_done": "¡Completaste el pasaporte! Eres un experto del humedal. 🏆",
+    "new_visitor": "↺  Nuevo visitante",
+    "stamp_title": "SELLO",
+    "stamp_won": "¡Ganaste un sello para tu pasaporte!",
+    "stamp_have": "Ya tienes el sello de esta ave en tu pasaporte.",
+    "stamp_need": "Acierta {n} de {total} para ganar el sello de esta ave.",
+    "voz_sello": "Ganaste un sello. Llevas {n} de {total}.",
+
     # ---------- Aves de hoy ----------
     "today_title": "HOY EN EL HUMEDAL",
     "today_sub": "Estas son las aves que nuestra cámara ha visto hoy.",

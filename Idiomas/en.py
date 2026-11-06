@@ -70,6 +70,17 @@ EN = {
     "score_good": "Great job! You know your birds. 🌟",
     "score_low": "Nice try! Read about this bird and give it another go. 🐦",
 
+    # ---------- Pasaporte de aves ----------
+    "passport_title": "Your wetland passport",
+    "passport_hint": "Get {n} out of 5 right in each bird's quiz to earn its stamp.",
+    "passport_done": "Passport complete! You are a wetland expert. 🏆",
+    "new_visitor": "↺  New visitor",
+    "stamp_title": "STAMP",
+    "stamp_won": "You earned a stamp for your passport!",
+    "stamp_have": "You already have this bird's stamp in your passport.",
+    "stamp_need": "Get {n} out of {total} right to earn this bird's stamp.",
+    "voz_sello": "You earned a stamp. You have {n} of {total}.",
+
     # ---------- Aves de hoy ----------
     "today_title": "TODAY AT THE WETLAND",
     "today_sub": "Here are the birds our camera has spotted today.",

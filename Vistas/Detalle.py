@@ -1,15 +1,20 @@
 # =====================================================================
 # Vistas/Detalle.py — ficha de un ave.
 #
-# Contiene: carrusel de fotos, datos, lectura en voz alta, sonido y acceso a la trivia.
+# Contiene: portada con la foto grande, carrusel de fotos, datos, lectura en voz alta,
+# sonido y acceso a la trivia.
 # Es una parte de la clase PanelAves (Interfaz.py): sus métodos usan `self`
 # para acceder a la ventana, los colores (self.p), los textos (self.t) y el resto.
 # =====================================================================
 import time
 import tkinter as tk
 
+from PIL import Image, ImageOps, ImageTk
+
+import Estilo
 import Idiomas
 from Config import INTERVALO_CARRUSEL_MIN, obtener_ruta_sonido
+from Componentes import Efectos
 from Componentes.Reproductor import Reproductor
 from Componentes.Widgets import Carrusel
 from Negocio import Historial
@@ -25,6 +30,10 @@ class VistaDetalle:
         pagina.pack(fill="both", expand=True)
         self.boton(pagina, self.t("back_birds"), lambda: self.ir("inicio"), "suave",
                    tam=10).pack(anchor="w", pady=(0, 14))
+
+        # ---------- Portada: foto grande con el nombre encima ----------
+        ancho_portada = max(560, self.app.winfo_width() - 56 - 18)
+        self._portada_ave(pagina, ave, ancho_portada).pack(anchor="w", pady=(0, 20))
 
         # Dos columnas del mismo ancho (uniform="d")
         columnas = tk.Frame(pagina, bg=p["BG"])
@@ -55,18 +64,10 @@ class VistaDetalle:
             tk.Label(izq, text=self.t("no_photos"), bg=p["BG"], fg=p["MUTED"], font=self.f(10),
                      wraplength=ancho_c, justify="left").pack(anchor="w", pady=(10, 0))
 
-        # ---------- Derecha: nombre, datos, descripción y dato curioso ----------
+        # ---------- Derecha: datos, descripción y dato curioso (el nombre va en la portada) ----------
         der = tk.Frame(columnas, bg=p["BG"])
         der.grid(row=0, column=1, sticky="nw", padx=(14, 0))
         envoltura = max(260, ancho_col - 20)
-        tk.Label(der, text=ave["nombre"], bg=p["BG"], fg=p["TEXT"], font=self.f(22, titulo=True),
-                 wraplength=envoltura, justify="left", anchor="w").pack(anchor="w", fill="x")
-        # Nombre científico y, si es distinto, el nombre con que se conoce en Chile
-        subtitulo = ave["cientifico"]
-        if ave["nombre_local"] and ave["nombre_local"].lower() != ave["nombre"].lower():
-            subtitulo += f"   ·   {self.t('local_name')} {ave['nombre_local']}"
-        tk.Label(der, text=subtitulo, bg=p["BG"], fg=p["MUTED"], font=self.f(10, italic=True),
-                 wraplength=envoltura, justify="left", anchor="w").pack(anchor="w", fill="x", pady=(2, 12))
         # "Chips" de hábitat y alimentación
         for icono, clave, valor in (("🌿", "habitat", ave["habitat"]), ("🍽", "diet", ave["dieta"])):
             if valor:
@@ -135,6 +136,49 @@ class VistaDetalle:
         if ave["trivia"]:
             self.boton(der, self.t("quiz_btn"), lambda: self.ir("trivia", ave), "cta",
                        tam=12).pack(fill="x", pady=(4, 0))
+
+    def _portada_ave(self, parent, ave, ancho, alto=250):
+        """Foto del ave a todo el ancho, con esquinas redondeadas y un degradado oscuro
+        abajo; encima, el nombre y el nombre científico, que suben suavemente al aparecer."""
+        p = self.p
+        c = tk.Canvas(parent, width=ancho, height=alto, bg=p["BG"], highlightthickness=0, bd=0)
+        real = self.resolver_imagen(ave["imagen"])
+        clave = ("portada", real, ancho, alto, p["BG"])
+        if clave not in self._imgs:
+            if real:
+                im = ImageOps.fit(self._original(real), (ancho, alto), Image.LANCZOS, centering=(0.5, 0.42))
+                im = Efectos.oscurecer_para_texto(im, 0.85, desde="abajo")
+            else:                                   # sin foto: el degradado de la marca
+                im = Estilo.degradado(ancho, alto, p["HERO_A"], p["HERO_B"])
+            self._imgs[clave] = ImageTk.PhotoImage(Efectos.redondear(im, 20, p["BG"]))
+        c.create_image(0, 0, anchor="nw", image=self._imgs[clave])
+        c.image = self._imgs[clave]
+
+        # Nombre científico y, si es distinto, el nombre con que se conoce en Chile
+        subtitulo = ave["cientifico"]
+        if ave["nombre_local"] and ave["nombre_local"].lower() != ave["nombre"].lower():
+            subtitulo += f"   ·   {self.t('local_name')} {ave['nombre_local']}"
+        # Cada texto con una sombra oscura detrás para que se lea sobre cualquier foto
+        for x, y, texto, fuente, color in ((30, alto - 96, ave["nombre"], self.f(28, titulo=True), "#FFFFFF"),
+                                           (32, alto - 44, subtitulo, self.f(12, italic=True), "#DDF3FA")):
+            c.create_text(x + 1, y + 1, anchor="nw", text=texto, font=fuente, fill="#06161E",
+                          width=ancho - 60, tags="texto")
+            c.create_text(x, y, anchor="nw", text=texto, font=fuente, fill=color, width=ancho - 60,
+                          tags="texto")
+        if ave["id"] in self.sellos:                # medalla del pasaporte
+            self.medalla(c, ancho - 44, 44, 22)
+
+        # Los textos entran desde 16 px más abajo
+        c.move("texto", 0, 16)
+        movido = {"y": 16}
+
+        def subir(t):
+            nuevo = round(16 * (1 - t))
+            c.move("texto", 0, nuevo - movido["y"])
+            movido["y"] = nuevo
+
+        Efectos.animar(c, 10, 18, subir, retraso=80)
+        return c
 
     def subtitular(self, ave):
         """Accesibilidad: muestra un subtítulo cuando suena el canto (si está activado)."""

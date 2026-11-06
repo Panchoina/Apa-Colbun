@@ -297,6 +297,18 @@ class VistaAdmin:
                     pass
             return lambda *a: self.en_interfaz(lambda: envoltura(*a))
 
+        def siempre(funcion):
+            """Como con_vida, pero `funcion` se ejecuta SIEMPRE: los datos en memoria se
+            actualizan aunque el personal ya haya salido de esta pantalla. El primer argumento
+            (`vivo`) dice si la pantalla sigue abierta, para tocar sus botones solo en ese caso."""
+            def envoltura(*a):
+                try:
+                    vivo = bool(btn.winfo_exists())
+                except tk.TclError:
+                    vivo = False
+                funcion(vivo, *a)
+            return lambda *a: self.en_interfaz(lambda: envoltura(*a))
+
         # ---- traducir (Argos, en un hilo aparte: la primera vez tarda unos segundos) ----
         def traducir():
             # Solo se traduce lo que cambió en español (o lo que está vacío en inglés): así una
@@ -344,14 +356,16 @@ class VistaAdmin:
             editable(False)
             btn.configure(text=self.t("saving"), state="disabled")
 
-            @con_vida
-            def listo(resultado, error):
+            @siempre
+            def listo(vivo, resultado, error):
                 if error:
                     print(f"[ERROR] Al guardar el ave {ave['id']}: {error}")
                     self.toast_msg(f"✖ {self.t('save_error')}: {error}", 7000)
-                    btn.configure(text=self.t("save"), state="normal")
-                    editable(True)
+                    if vivo:                        # se puede volver a intentar
+                        btn.configure(text=self.t("save"), state="normal")
+                        editable(True)
                     return
+                # 1) Datos en memoria (siempre, aunque ya no se esté en esta pantalla)
                 img, aud = resultado
                 for lang in Textos.IDIOMAS:
                     ave["textos"][lang].update(textos[lang], editado=True)
@@ -359,10 +373,13 @@ class VistaAdmin:
                 ave["imagen"], ave["audio"] = img, aud
                 aplicar_textos(ave, self.lang)
                 AVES.sort(key=lambda a: a["nombre"])
+                self._version_local += 1             # invalida recargas en curso
                 self._imgs.clear()
-                self._form_cambiado = None
+                # 2) Pantalla (solo si sigue abierta)
                 self.toast_msg("✔ " + self.t("saved"), 2500)
-                self.construir()
+                if vivo:
+                    self._form_cambiado = None
+                    self.construir()
 
             def trabajo():
                 try:
@@ -395,21 +412,26 @@ class VistaAdmin:
             b_restablecer.configure(text=self.t("saving"), state="disabled")
             lang = self.lang
 
-            @con_vida
-            def listo(nuevo, error):
+            @siempre
+            def listo(vivo, nuevo, error):
                 if error:
                     print(f"[ERROR] Al restablecer el ave {ave['id']}: {error}")
                     self.toast_msg(f"✖ {self.t('restore_error')}: {error}", 7000)
-                    b_restablecer.configure(text=self.t("restore"), state="normal")
-                    btn.configure(state="normal")
+                    if vivo:
+                        b_restablecer.configure(text=self.t("restore"), state="normal")
+                        btn.configure(state="normal")
                     return
+                # 1) Datos en memoria (siempre)
                 reemplazar_catalogo(nuevo)          # `ave` es el mismo objeto, ya actualizado
                 if lang != self.lang:
                     aplicar_idioma_catalogo(self.lang)
+                self._version_local += 1             # invalida recargas en curso
                 self._imgs.clear()
-                self._form_cambiado = None
+                # 2) Pantalla (solo si sigue abierta)
                 self.toast_msg("✔ " + self.t("restored"), 3000)
-                self.construir()
+                if vivo:
+                    self._form_cambiado = None
+                    self.construir()
 
             def trabajo():
                 try:

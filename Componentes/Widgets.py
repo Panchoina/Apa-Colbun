@@ -8,6 +8,10 @@
 # =====================================================================
 import tkinter as tk
 
+from PIL import ImageTk
+
+from Componentes import Efectos
+
 
 class BarraDesplazamiento(tk.Canvas):
     """Barra de desplazamiento liviana (una píldora dibujada en un Canvas).
@@ -22,11 +26,13 @@ class BarraDesplazamiento(tk.Canvas):
         self.comando, self.color, self.color_activo = comando, color, color_activo
         self.ancho, self.ini, self.fin = ancho, 0.0, 1.0
         self._agarre = None
-        self.pulgar = self.create_line(0, 0, 0, 0, width=6, capstyle="round", fill=color)
+        self._activa = False                        # True con el mouse encima (más gruesa y azul)
+        self._foto = None
+        self._forma = None                          # (grosor, largo, color) de la imagen actual
+        self.pulgar = self.create_image(0, 0, anchor="n")
         self.bind("<Configure>", lambda e: self._dibujar())
-        self.bind("<Enter>", lambda e: self.itemconfigure(self.pulgar, fill=color_activo, width=8))
-        self.bind("<Leave>", lambda e: self._agarre is None and self.itemconfigure(
-            self.pulgar, fill=color, width=6))
+        self.bind("<Enter>", lambda e: self._resaltar(True))
+        self.bind("<Leave>", lambda e: self._agarre is None and self._resaltar(False))
         self.bind("<ButtonPress-1>", self._presionar)
         self.bind("<B1-Motion>", self._arrastrar)
         self.bind("<ButtonRelease-1>", self._soltar)
@@ -40,6 +46,10 @@ class BarraDesplazamiento(tk.Canvas):
     def get(self):
         return self.ini, self.fin
 
+    def _resaltar(self, si):
+        self._activa = si
+        self._dibujar()
+
     def _dibujar(self):
         alto = self.winfo_height()
         if self.fin - self.ini >= 0.999 or alto < 20:
@@ -47,8 +57,16 @@ class BarraDesplazamiento(tk.Canvas):
             return
         x, borde = self.ancho / 2, 6
         y1 = borde + self.ini * (alto - 2 * borde)
-        y2 = max(y1 + 24, borde + self.fin * (alto - 2 * borde))
-        self.coords(self.pulgar, x, y1, x, min(y2, alto - borde))
+        y2 = min(alto - borde, max(y1 + 24, borde + self.fin * (alto - 2 * borde)))
+        # La píldora es una imagen suavizada; solo se vuelve a generar si cambia su
+        # tamaño o color (al desplazarse solo se mueve, así que no cuesta nada)
+        grosor = 8 if self._activa else 6
+        forma = (grosor, int(y2 - y1), self.color_activo if self._activa else self.color)
+        if forma != self._forma:
+            self._forma = forma
+            self._foto = ImageTk.PhotoImage(Efectos.barra_vertical(*forma))
+            self.itemconfigure(self.pulgar, image=self._foto)
+        self.coords(self.pulgar, x, y1)
         self.itemconfigure(self.pulgar, state="normal")
 
     def _presionar(self, e):
@@ -66,7 +84,7 @@ class BarraDesplazamiento(tk.Canvas):
     def _soltar(self, e):
         self._agarre = None
         if not (0 <= e.x < self.winfo_width() and 0 <= e.y < self.winfo_height()):
-            self.itemconfigure(self.pulgar, fill=self.color, width=6)
+            self._resaltar(False)
 
 
 class Desplazable(tk.Frame):
@@ -151,8 +169,8 @@ class GrillaResponsive:
             self.marco.columnconfigure(c, weight=1, uniform="col")
         for i, item in enumerate(self.items):
             tarjeta = self.crear(self.marco, item, w, h)
-            tarjeta.grid(row=i // cols, column=i % cols, padx=self.gap // 2,
-                         pady=self.gap // 2, sticky="n")
+            # Sin separación extra: cada tarjeta ya trae su propio margen de gap/2 para la sombra
+            tarjeta.grid(row=i // cols, column=i % cols, padx=0, pady=0, sticky="n")
 
 
 class Carrusel:

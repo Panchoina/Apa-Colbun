@@ -29,6 +29,12 @@ INTERVALO_REGISTRO = 10
 # OJO: está en 1 para pruebas; en producción volver a 60.
 INTERVALO_CARRUSEL_MIN = 1
 
+# ---------- Pasaporte de aves (juego del visitante) ----------
+# Respuestas correctas (de 5) necesarias en la trivia para ganar el sello de un ave
+SELLO_MIN_ACIERTOS = 4
+# Segundos sin que nadie toque la pantalla para borrar el pasaporte y volver al inicio
+INACTIVIDAD_REINICIO_S = 180
+
 # ---------- Acceso del personal ----------
 # Credenciales provisorias del panel de administrador.
 # Pendiente: validar contra PostgreSQL con la contraseña hasheada.

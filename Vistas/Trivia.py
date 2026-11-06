@@ -1,12 +1,14 @@
 # =====================================================================
 # Vistas/Trivia.py — trivia de 5 preguntas sobre un ave.
 #
-# Contiene: sorteo de preguntas, respuestas y puntaje final.
+# Contiene: sorteo de preguntas, respuestas, puntaje final y el sello del pasaporte.
 # Es una parte de la clase PanelAves (Interfaz.py): sus métodos usan `self`
 # para acceder a la ventana, los colores (self.p), los textos (self.t) y el resto.
 # =====================================================================
 import random
 import tkinter as tk
+
+from Config import SELLO_MIN_ACIERTOS
 
 
 class VistaTrivia:
@@ -125,7 +127,23 @@ class VistaTrivia:
             tk.Label(tarjeta, text=f"{n} / {total}", bg=p["SURFACE"], fg=p["ACCENT"],
                      font=self.f(44, titulo=True)).pack(pady=(6, 6))
             tk.Label(tarjeta, text=mensaje, bg=p["SURFACE"], fg=p["TEXT"], font=self.f(13, True),
-                     wraplength=ancho_texto, justify="center").pack(pady=(0, 20))
+                     wraplength=ancho_texto, justify="center").pack(pady=(0, 14))
+
+            # ---------- Pasaporte: sello del ave (ver Vistas/Pasaporte.py) ----------
+            voz_sello = ""
+            if n >= SELLO_MIN_ACIERTOS:
+                nuevo = self.ganar_sello(ave["id"])
+                self.mostrar_sello(tarjeta, ave, nuevo, perfecto=n == total)
+                aviso = self.t("stamp_won") if nuevo else self.t("stamp_have")
+                if nuevo:
+                    ganados, de = self.progreso_pasaporte()
+                    voz_sello = " " + self.t("voz_sello").format(n=ganados, total=de)
+                color = p["CTA"]
+            else:
+                aviso = self.t("stamp_need").format(n=SELLO_MIN_ACIERTOS, total=total)
+                color = p["MUTED"]
+            tk.Label(tarjeta, text=aviso, bg=p["SURFACE"], fg=color, font=self.f(11, True),
+                     wraplength=ancho_texto, justify="center").pack(pady=(0, 18))
 
             def repetir():                          # nueva ronda con otras preguntas
                 st.update(i=0, aciertos=0, respondida=False,
@@ -135,6 +153,6 @@ class VistaTrivia:
             self.boton(tarjeta, self.t("play_again"), repetir, "cta").pack(fill="x", pady=4)
             self.boton(tarjeta, self.t("back_to_bird"), lambda: self.ir("ave", ave),
                        "suave").pack(fill="x", pady=4)
-            self.hablar(self.t("voz_puntaje").format(n=n, total=total) + " " + mensaje)
+            self.hablar(self.t("voz_puntaje").format(n=n, total=total) + " " + mensaje + voz_sello)
 
         mostrar_pregunta()

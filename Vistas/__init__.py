@@ -10,6 +10,7 @@
 #
 #   Diseno.py          bloques compartidos (encabezado, botones, tarjetas, banda de título)
 #   Narracion.py       lo que dice el narrador de voz
+#   Pasaporte.py       sellos del visitante, animación del sello, confeti y reinicio por inactividad
 #   Inicio.py          grilla de aves
 #   Detalle.py         ficha de un ave
 #   Trivia.py          trivia de 5 preguntas

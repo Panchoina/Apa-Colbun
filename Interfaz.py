@@ -18,6 +18,7 @@
 # =====================================================================
 import queue
 import threading
+import time
 import tkinter as tk
 
 import ttkbootstrap as ttk
@@ -44,6 +45,7 @@ from Vistas.Diseno import Diseno
 from Vistas.EnVivo import VistaEnVivo
 from Vistas.Inicio import VistaInicio
 from Vistas.Narracion import Narracion
+from Vistas.Pasaporte import Pasaporte
 from Vistas.Trivia import VistaTrivia
 
 # ---------- Sistema de audio (para los cantos de las aves) ----------
@@ -54,7 +56,7 @@ except pygame.error as e:
     print(f"[ERROR] No se pudo inicializar el audio: {e}")
 
 
-class PanelAves(Diseno, Narracion, VistaInicio, VistaDetalle, VistaTrivia, VistaAvesHoy,
+class PanelAves(Diseno, Narracion, Pasaporte, VistaInicio, VistaDetalle, VistaTrivia, VistaAvesHoy,
                 VistaEnVivo, VistaConfiguracion, VistaAdmin):
     """Aplicación completa. Los métodos de cada pantalla vienen de las clases de Vistas/."""
 
@@ -91,6 +93,12 @@ class PanelAves(Diseno, Narracion, VistaInicio, VistaDetalle, VistaTrivia, Vista
         self._carrusel = None
         self._desplazable = None
         self._n_historial = 0
+        self._tarjetas_creadas = 0          # orden de aparición de las tarjetas (animación)
+
+        # ---------- Pasaporte de aves (ver Vistas/Pasaporte.py) ----------
+        self.sellos = set()                 # ids de las aves cuyo sello ganó el visitante actual
+        self._sellos_mostrados = 0          # para animar la barra solo cuando cambia
+        self._ultima_actividad = time.monotonic()
 
         # ---------- Ventana de la cámara en vivo (ver Vistas/EnVivo.py) ----------
         self._ventana_cam = None            # la segunda ventana, si está abierta
@@ -101,6 +109,7 @@ class PanelAves(Diseno, Narracion, VistaInicio, VistaDetalle, VistaTrivia, Vista
         self._tareas = queue.Queue()        # trabajo que los hilos dejan para la interfaz
         self._form_cambiado = None          # función que dice si hay una edición sin guardar
         self._firma_catalogo = None         # para detectar ediciones hechas desde otro PC
+        self._version_local = 0             # sube con cada edición hecha en ESTE PC (ver _vigilar_catalogo)
 
         # ---------- Detección (el personal la cambia desde el panel) ----------
         self.url_camara, self.umbral = URL_CAMARA, UMBRAL_CONFIANZA
@@ -148,6 +157,9 @@ class PanelAves(Diseno, Narracion, VistaInicio, VistaDetalle, VistaTrivia, Vista
         self.app.bind_all("<Enter>", self._voz_entrar, add="+")         # narrador al pasar el mouse
         self.app.bind_all("<Button-1>", self._voz_click, add="+")       # narrador al presionar
         self.app.bind("<Configure>", self._al_redimensionar)
+        # Cualquier toque, movimiento o tecla cuenta como actividad (reinicio por inactividad)
+        for evento in ("<Any-ButtonPress>", "<Motion>", "<Key>"):
+            self.app.bind_all(evento, self.registrar_actividad, add="+")
 
         # ---------- Motor de detección ----------
         # Arranca solo y trabaja todo el día (no hay botón de iniciar/detener).
@@ -161,6 +173,7 @@ class PanelAves(Diseno, Narracion, VistaInicio, VistaDetalle, VistaTrivia, Vista
         self.app.after(400, self._bucle_eventos)        # avistamientos nuevos y resultados de hilos
         self.app.after(600, self._precargar)            # fotos y sonidos en segundo plano
         self.app.after(5000, self._vigilar_catalogo)    # ediciones hechas desde otro PC
+        self.app.after(15000, self._vigilar_inactividad)  # nuevo visitante tras un rato sin uso
 
     def _precargar(self):
         """En segundo plano decodifica las fotos y la duración de los sonidos de las aves:
@@ -367,6 +380,7 @@ class PanelAves(Diseno, Narracion, VistaInicio, VistaDetalle, VistaTrivia, Vista
         """Cada 2 minutos revisa (en segundo plano) si alguien editó un ave desde otro PC
         y, si es así, recarga el catálogo sin reiniciar la aplicación."""
         lang = self.lang
+        version = self._version_local
 
         def trabajo():
             try:
@@ -381,7 +395,9 @@ class PanelAves(Diseno, Narracion, VistaInicio, VistaDetalle, VistaTrivia, Vista
             nuevo = cargar_catalogo(lang)
 
             def aplicar():
-                if self.vista == "admin_edit" or lang != self.lang:
+                # Si mientras se leía la base el personal guardó o restableció algo aquí,
+                # lo leído puede estar desactualizado: se descarta y se reintenta después
+                if self.vista == "admin_edit" or lang != self.lang or version != self._version_local:
                     return                             # se reintenta en la próxima revisión
                 self._firma_catalogo = firma
                 reemplazar_catalogo(nuevo)
