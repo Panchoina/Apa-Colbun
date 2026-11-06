@@ -1,6 +1,9 @@
 from datetime import datetime
 from Negocio.Database import obtener_conexion
 import os
+import re
+import threading
+import time
 import cv2
 
 # Equivalencia entre las clases YOLO y PostgreSQL.
@@ -20,6 +23,28 @@ BASE_DIR = os.path.dirname(
 )
 
 CARPETA_CAPTURAS = os.path.join(BASE_DIR, "Capturas")
+
+# Avistamientos que no se pudieron guardar en PostgreSQL (por ejemplo, si la base
+# de datos está caída). Así el visitante igual los ve en "Today's birds".
+_RESPALDO = []
+# Cache de la consulta del día, para no golpear la base en cada pantalla.
+_CACHE_SEGUNDOS = 10
+
+# Capturas mal clasificadas por el modelo: no se muestran al visitante.
+# Se escribe el nombre del archivo (o parte de él), por ejemplo:
+#   "Cisne de cuello negro_20261105_221344_020012.jpg"
+DESCARTADAS = {
+    "Cisne de cuello negro_20261105_221344_020012.jpg",
+}
+
+
+def _descartada(url):
+    return bool(url) and any(d in str(url) for d in DESCARTADAS)
+
+
+def _invalidar_cache():
+    _ESTADO["t"] = 0.0
+
 
 # AQUI GUARDAMOS LA URL DE LA CAPTURA CUANDO SE AVISTA UN AVE
 def guardar_captura(nombre_ave, frame):
@@ -44,18 +69,20 @@ def guardar_captura(nombre_ave, frame):
     except Exception as error:
         print(f"[ERROR] Al guardar captura: {error}")
         return None
+
+
 # REGISTRAR AVISTAMIENTO EN LA DB
 def registrar_avistamiento(nombre_ave, confianza, urlimagen=None):
+    # Obtener el ID correspondiente a la clase YOLO.
+    id_ave = CLASES_AVE.get(nombre_ave)
+    # Si la variable id_ave no hay nada
+    if id_ave is None:
+        print(f"[AVISO] Clase no registrada: {nombre_ave}")
+        return None
     try:
-        # Obtener el ID correspondiente a la clase YOLO.
-        id_ave = CLASES_AVE.get(nombre_ave)
-        # Si la variable id_ave no hay nada
-        if id_ave is None:
-            print(f"[AVISO] Clase no registrada: {nombre_ave}")
-            return None
         # Convertimos la confianza en un porcentaje
         confianza = float(confianza) * 100
-    
+
         if not 0 <= confianza <= 100:
             raise ValueError("Confianza fuera de rango.")
         with obtener_conexion() as conexion:
@@ -94,12 +121,22 @@ def registrar_avistamiento(nombre_ave, confianza, urlimagen=None):
             f"[OK] Avistamiento guardado: "
             f"{nombre_ave} | {confianza:.2f}%"
         )
-
+        _invalidar_cache()
         return id_historial
 
     except Exception as error:
         print(f"[ERROR] No se pudo guardar el avistamiento: {error}")
+        # Lo dejamos en memoria para que igual aparezca en el historial del día.
+        _RESPALDO.append({
+            "id_ave": id_ave,
+            "cientifico": None,
+            "urlimagen": urlimagen,
+            "momento": datetime.now(),
+        })
+        _invalidar_cache()
         return None
+
+
 # PARA EL HISTORIAL EN EL MODULO DE LA CÁMARA, MOSTRAR EL ULTIMO AVISTAMIENTO
 def obtener_ultimo_avistamiento():
     try:
@@ -129,6 +166,8 @@ def obtener_ultimo_avistamiento():
     except Exception as error:
         print(f"[ERROR] No se pudo obtener el último avistamiento: {error}")
         return None
+
+
 # OBTENER EL HISTORIAL COMPLETO
 def obtener_historial():
     try:
@@ -155,3 +194,152 @@ def obtener_historial():
     except Exception as error:
         print(f"[ERROR] No se pudo consultar el historial: {error}")
         return []
+
+
+# ---------------------------------------------------------------------------
+# Vista del visitante: avistamientos de HOY (sin confianza ni datos técnicos)
+# ---------------------------------------------------------------------------
+# La consulta a PostgreSQL se hace en un hilo aparte: la interfaz nunca espera a la
+# base de datos. Además se leen las fotos de la carpeta Capturas, así el carrusel
+# muestra las capturas del día aunque la base de datos no responda.
+_ESTADO = {"db": [], "t": 0.0, "hilo": None, "listo": False}
+_PATRON_ARCHIVO = re.compile(r"_(\d{8})_(\d{6})_\d+\.\w+$")
+_ID_POR_CARPETA = {k.lower(): v for k, v in CLASES_AVE.items()}
+
+
+def _consultar_db(hoy):
+    filas = []
+    with obtener_conexion() as conexion:
+        with conexion.cursor() as cursor:
+            cursor.execute("""
+                SELECT h.id_ave, a.nombrecientifico, h.urlimagen,
+                       t.anio, t.mes, t.dia, t.hora, t.minuto, t.segundo
+                FROM historial h
+                INNER JOIN ave a ON a.id_ave = h.id_ave
+                INNER JOIN tiempo t ON t.id_tiempo = h.id_fecha
+                WHERE t.anio = %s AND t.mes = %s AND t.dia = %s
+            """, (hoy.year, hoy.month, hoy.day))
+            for (id_ave, cientifico, url, anio, mes, dia,
+                 hora, minuto, segundo) in cursor.fetchall():
+                filas.append({
+                    "id_ave": id_ave, "cientifico": cientifico, "urlimagen": url,
+                    "momento": datetime(anio, mes, dia, hora, minuto, segundo),
+                })
+    return filas
+
+
+def _refrescar():
+    try:
+        _ESTADO["db"] = _consultar_db(datetime.now())
+    except Exception as error:
+        print(f"[AVISO] Sin conexión a la base de datos para el historial del día: {error}")
+    finally:
+        _ESTADO["t"] = time.monotonic()
+        _ESTADO["listo"] = True
+        _ESTADO["hilo"] = None
+
+
+def precargar():
+    """Inicia (si hace falta) la lectura de la base de datos en segundo plano."""
+    hilo = _ESTADO["hilo"]
+    if hilo is not None and hilo.is_alive():
+        return
+    _ESTADO["hilo"] = threading.Thread(target=_refrescar, daemon=True)
+    _ESTADO["hilo"].start()
+
+
+def _fotos_en_carpeta(hoy):
+    """Capturas de hoy guardadas en disco: Capturas/<clase>/<clase>_AAAAMMDD_HHMMSS_x.jpg"""
+    filas = []
+    if not os.path.isdir(CARPETA_CAPTURAS):
+        return filas
+    dia = hoy.strftime("%Y%m%d")
+    for clase in os.listdir(CARPETA_CAPTURAS):
+        id_ave = _ID_POR_CARPETA.get(clase.lower())
+        carpeta = os.path.join(CARPETA_CAPTURAS, clase)
+        if id_ave is None or not os.path.isdir(carpeta):
+            continue
+        for nombre in os.listdir(carpeta):
+            m = _PATRON_ARCHIVO.search(nombre)
+            if not m or m.group(1) != dia:
+                continue
+            try:
+                momento = datetime.strptime(m.group(1) + m.group(2), "%Y%m%d%H%M%S")
+            except ValueError:
+                continue
+            filas.append({
+                "id_ave": id_ave, "cientifico": None, "momento": momento,
+                "urlimagen": os.path.relpath(os.path.join(carpeta, nombre), BASE_DIR),
+            })
+    return filas
+
+
+def obtener_avistamientos_hoy(forzar=False):
+    """Avistamientos de hoy, del más reciente al más antiguo (no bloquea).
+
+    Cada elemento: {id_ave, cientifico, urlimagen, momento (datetime)}.
+    """
+    ahora = time.monotonic()
+    if forzar or not _ESTADO["listo"] or ahora - _ESTADO["t"] > _CACHE_SEGUNDOS:
+        precargar()
+    hoy = datetime.now()
+    filas = list(_ESTADO["db"])
+    conocidas = {os.path.normpath(f["urlimagen"]) for f in filas if f.get("urlimagen")}
+    extras = [f for f in _RESPALDO if f["momento"].date() == hoy.date()]
+    extras += _fotos_en_carpeta(hoy)
+    for f in extras:
+        url = os.path.normpath(f["urlimagen"]) if f.get("urlimagen") else None
+        if url and url in conocidas:
+            continue
+        if url:
+            conocidas.add(url)
+        filas.append(f)
+    filas = [f for f in filas if not _descartada(f.get("urlimagen"))]
+    filas.sort(key=lambda f: f["momento"], reverse=True)
+    return filas
+
+
+def filtrar_por_intervalo(filas, minutos=60):
+    """Deja como máximo una foto cada `minutos` minutos (de la más antigua a la más nueva)."""
+    elegidas, ultimo = [], None
+    for fila in sorted(filas, key=lambda f: f["momento"]):
+        if not fila.get("urlimagen"):
+            continue
+        if ultimo is None or (fila["momento"] - ultimo).total_seconds() >= minutos * 60:
+            elegidas.append(fila)
+            ultimo = fila["momento"]
+    return elegidas
+
+
+def fotos_del_dia(id_ave, minutos=60):
+    """Fotos de una especie tomadas hoy, una por hora como máximo (para el carrusel)."""
+    filas = [f for f in obtener_avistamientos_hoy() if f["id_ave"] == id_ave]
+    return filtrar_por_intervalo(filas, minutos)
+
+
+def resumir_por_ave(filas):
+    """Agrupa los avistamientos por especie: veces vistas, última vez y última foto."""
+    por_ave = {}
+    for fila in sorted(filas, key=lambda f: f["momento"]):
+        r = por_ave.setdefault(fila["id_ave"], {
+            "id_ave": fila["id_ave"],
+            "cientifico": fila.get("cientifico"),
+            "veces": 0,
+            "ultima": None,
+            "foto": None,
+        })
+        r["veces"] += 1
+        r["ultima"] = fila["momento"]
+        if fila.get("urlimagen"):
+            r["foto"] = fila["urlimagen"]
+    return sorted(por_ave.values(), key=lambda r: r["ultima"], reverse=True)
+
+
+def hora_pico(filas):
+    """Hora del día (0-23) con más avistamientos; None si no hay datos."""
+    if not filas:
+        return None
+    conteo = {}
+    for fila in filas:
+        conteo[fila["momento"].hour] = conteo.get(fila["momento"].hour, 0) + 1
+    return max(conteo, key=lambda h: (conteo[h], h))

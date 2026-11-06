@@ -1,7 +1,5 @@
-
 import os
 import tkinter as tk
-import ttkbootstrap as ttk
 import pygame
 
 
@@ -21,122 +19,232 @@ def obtener_ruta_sonido(nombre_archivo):
     return ruta if os.path.isfile(ruta) else None
 
 
+PALETA_BASE = dict(SURFACE="#FFFFFF", HOVER="#E8F5FA", PLACEHOLDER="#E3EAEE", BORDER="#D5DEE4",
+                   ACCENT="#1E70B6", ON_ACCENT="#FFFFFF", CTA="#FF8031", TEXT="#2B2F33", MUTED="#5F6468")
+
+
 # ==========================================
-# REPRODUCTOR
+# REPRODUCTOR (diseño grande y amigable)
 # ==========================================
+
+_DURACIONES = {}   # ruta del audio -> duración en segundos
+
+
+def precargar_duraciones(rutas):
+    """Calcula de antemano la duración de cada audio (se llama en un hilo aparte al iniciar)."""
+    for ruta in rutas:
+        if ruta and ruta not in _DURACIONES and os.path.isfile(ruta):
+            try:
+                _DURACIONES[ruta] = pygame.mixer.Sound(ruta).get_length()
+            except Exception:
+                pass
+
 
 class Reproductor:
+    """Botón redondo de reproducir/pausa, barra de progreso gruesa que se puede tocar
+    y volumen con 5 barritas (toca una para subir o bajar, 🔊 para silenciar)."""
 
-    def __init__(self, parent, ruta_audio, fuente=None):
+    NIVELES = 5
+
+    def __init__(self, parent, ruta_audio, fuente=None, on_play=None, textos=None, paleta=None):
         self.parent = parent
         self.ruta_audio = ruta_audio
         self.fuente = fuente
+        # Se llama cada vez que empieza el sonido (para mostrar subtítulos).
+        self.on_play = on_play
+        self.textos = textos or {}
+        self.p = dict(PALETA_BASE, **(paleta or {}))
 
         self.duracion = 0
         self.posicion_inicio = 0
+        self.valor = 0.0              # posición mostrada en la barra
         self.reproduciendo = False
         self.pausado = False
         self.arrastrando = False
+        self.nivel = 3                # volumen 0..5
+        self._nivel_previo = 3
 
         self._after_id = None
+
+    def tx(self, clave, defecto):
+        return self.textos.get(clave, defecto)
+
+    def f(self, tam, negrita=False):
+        return self.fuente(tam, negrita) if self.fuente else ("Segoe UI", tam, "bold" if negrita else "normal")
 
     def formato_tiempo(self, segundos):
         segundos = max(0, int(segundos))
         return f"{segundos // 60:02}:{segundos % 60:02}"
 
+    # ---------- construcción ----------
     def construir(self):
-        self.contenedor = ttk.Frame(self.parent)
-        self.contenedor.pack(fill=tk.X, pady=(15, 5))
+        p = self.p
+        self.contenedor = tk.Frame(self.parent, bg=p["SURFACE"])
+        self.contenedor.pack(fill=tk.X)
+        self.contenedor.bind("<Destroy>", self._al_destruir)
 
-        ttk.Label(
-            self.contenedor,
-            text="Sonido del ave",
-            font=self.fuente(12, True) if self.fuente else None
-        ).pack(anchor="w", pady=(0, 8))
+        tk.Label(self.contenedor, text="🐦  " + self.tx("hear", "Hear its call"), bg=p["SURFACE"],
+                 fg=p["TEXT"], font=self.f(12, True)).pack(anchor="w", pady=(0, 8))
 
         if not self.ruta_audio or not os.path.isfile(self.ruta_audio):
-            ttk.Label(
-                self.contenedor,
-                text="No hay un sonido disponible para esta ave.",
-                bootstyle="secondary"
-            ).pack(anchor="w")
+            tk.Label(self.contenedor, text=self.tx("nosound", "No sound available for this bird yet."),
+                     bg=p["SURFACE"], fg=p["MUTED"], font=self.f(10)).pack(anchor="w")
             return
 
         try:
-            sonido = pygame.mixer.Sound(self.ruta_audio)
-            self.duracion = sonido.get_length()
-            del sonido
+            # Leer la duración obliga a decodificar todo el mp3 (~20 ms): se guarda en caché
+            # para que abrir de nuevo la misma ave sea instantáneo.
+            if self.ruta_audio not in _DURACIONES:
+                sonido = pygame.mixer.Sound(self.ruta_audio)
+                _DURACIONES[self.ruta_audio] = sonido.get_length()
+                del sonido
+            self.duracion = _DURACIONES[self.ruta_audio]
         except Exception as e:
             print(f"[ERROR] No se pudo leer el audio: {e}")
-            ttk.Label(
-                self.contenedor,
-                text="No se pudo cargar el sonido.",
-                bootstyle="danger"
-            ).pack(anchor="w")
+            tk.Label(self.contenedor, text=self.tx("noload", "The sound could not be loaded."),
+                     bg=p["SURFACE"], fg=p["MUTED"], font=self.f(10)).pack(anchor="w")
             return
 
-        controles = ttk.Frame(self.contenedor)
-        controles.pack(fill=tk.X, pady=5)
+        fila = tk.Frame(self.contenedor, bg=p["SURFACE"])
+        fila.pack(fill=tk.X)
 
-        self.boton_play = ttk.Button(
-            controles,
-            text="▶ Reproducir",
-            bootstyle="primary",
-            command=self.pausar_reanudar
-        )
-        self.boton_play.pack(side=tk.LEFT, padx=(0, 5))
+        # Botón redondo grande de reproducir / pausa
+        self.boton = tk.Canvas(fila, width=68, height=68, bg=p["SURFACE"], highlightthickness=0,
+                               cursor="hand2")
+        self.boton.pack(side=tk.LEFT)
+        self.boton._voz = self.tx("play", "Play").replace("▶", "").strip()
+        self.boton.bind("<Button-1>", lambda e: self.pausar_reanudar())
+        self.boton.bind("<Enter>", lambda e: self._pintar_boton(True), add="+")
+        self.boton.bind("<Leave>", lambda e: self._pintar_boton(False), add="+")
 
-        ttk.Button(
-            controles,
-            text="■ Detener",
-            bootstyle="secondary",
-            command=self.detener
-        ).pack(side=tk.LEFT)
+        centro = tk.Frame(fila, bg=p["SURFACE"])
+        centro.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(14, 0))
+        self.barra = tk.Canvas(centro, height=30, bg=p["SURFACE"], highlightthickness=0, cursor="hand2")
+        self.barra.pack(fill=tk.X)
+        self.barra.bind("<Configure>", lambda e: self._pintar_barra())
+        self.barra.bind("<ButtonPress-1>", self._barra_presionada)
+        self.barra.bind("<B1-Motion>", self._barra_arrastrada)
+        self.barra.bind("<ButtonRelease-1>", self._barra_soltada)
+        fila_t = tk.Frame(centro, bg=p["SURFACE"])
+        fila_t.pack(fill=tk.X)
+        self.etiqueta_tiempo = tk.Label(fila_t, bg=p["SURFACE"], fg=p["MUTED"], font=self.f(10),
+                                        text=f"00:00 / {self.formato_tiempo(self.duracion)}")
+        self.etiqueta_tiempo.pack(side=tk.LEFT)
+        tk.Button(fila_t, text=self.tx("stop", "■ Stop"), command=self.detener, bg=p["HOVER"],
+                  fg=p["TEXT"], relief="flat", bd=0, cursor="hand2", font=self.f(9, True),
+                  padx=10, pady=2, activebackground=p["PLACEHOLDER"]).pack(side=tk.RIGHT)
 
-        self.barra = ttk.Scale(
-            self.contenedor,
-            from_=0,
-            to=max(self.duracion, 0.1),
-            orient=tk.HORIZONTAL
-        )
-        self.barra.pack(fill=tk.X, pady=(8, 2))
+        # Volumen: altavoz + 5 barritas
+        vol = tk.Frame(self.contenedor, bg=p["SURFACE"])
+        vol.pack(fill=tk.X, pady=(12, 0))
+        self.boton_mute = tk.Button(vol, text="🔊", command=self.silenciar, bg=p["HOVER"], fg=p["TEXT"],
+                                    relief="flat", bd=0, cursor="hand2", font=self.f(14), padx=10, pady=4,
+                                    activebackground=p["PLACEHOLDER"])
+        self.boton_mute.pack(side=tk.LEFT)
+        self.barritas = tk.Canvas(vol, width=150, height=38, bg=p["SURFACE"], highlightthickness=0,
+                                  cursor="hand2")
+        self.barritas.pack(side=tk.LEFT, padx=(12, 0))
+        self.barritas._voz = self.tx("volume", "Volume")
+        self.barritas.bind("<Button-1>", self._barritas_click)
+        self.barritas.bind("<B1-Motion>", self._barritas_click)
+        tk.Label(vol, text=self.tx("volume", "Volume"), bg=p["SURFACE"], fg=p["MUTED"],
+                 font=self.f(10)).pack(side=tk.LEFT, padx=(12, 0))
 
-        self.etiqueta_tiempo = ttk.Label(
-            self.contenedor,
-            text=f"00:00 / {self.formato_tiempo(self.duracion)}"
-        )
-        self.etiqueta_tiempo.pack(anchor="e")
-
-        self.barra.bind(
-            "<ButtonPress-1>",
-            lambda event: self.iniciar_arrastre()
-        )
-        self.barra.bind(
-            "<ButtonRelease-1>",
-            lambda event: self.finalizar_arrastre()
-        )
-
-        ttk.Label(
-            self.contenedor,
-            text="Volumen"
-        ).pack(anchor="w", pady=(10, 0))
-
-        self.volumen = ttk.Scale(
-            self.contenedor,
-            from_=0,
-            to=100,
-            orient=tk.HORIZONTAL,
-            command=self.cambiar_volumen
-        )
-        self.volumen.set(70)
-        self.volumen.pack(fill=tk.X, pady=(3, 0))
-
+        self._pintar_boton()
+        self._pintar_barritas()
         self.actualizar()
 
-    def cambiar_volumen(self, valor):
-        if pygame.mixer.get_init():
-            pygame.mixer.music.set_volume(float(valor) / 100)
+    # ---------- dibujo ----------
+    def _pintar_boton(self, hover=False):
+        p = self.p
+        c = self.boton
+        c.delete("all")
+        c.create_oval(4, 4, 64, 64, fill=p["CTA"] if hover else p["ACCENT"], outline="")
+        color = "#FFFFFF" if not hover else "#2B2F33"
+        if self.reproduciendo and not self.pausado:      # símbolo de pausa
+            c.create_rectangle(24, 21, 31, 47, fill=color, outline="")
+            c.create_rectangle(37, 21, 44, 47, fill=color, outline="")
+        else:                                            # símbolo de reproducir
+            c.create_polygon(27, 20, 27, 48, 49, 34, fill=color, outline="")
 
+    def _pintar_barra(self):
+        p = self.p
+        c = self.barra
+        c.delete("all")
+        ancho = max(c.winfo_width(), 120)
+        r, cy = 12, 15
+        c.create_line(r, cy, ancho - r, cy, width=12, capstyle="round", fill=p["PLACEHOLDER"])
+        frac = 0 if self.duracion <= 0 else min(max(self.valor / self.duracion, 0), 1)
+        x = r + frac * (ancho - 2 * r)
+        if frac > 0:
+            c.create_line(r, cy, x, cy, width=12, capstyle="round", fill=p["ACCENT"])
+        c.create_oval(x - 11, cy - 11, x + 11, cy + 11, fill="#FFFFFF", outline=p["ACCENT"], width=3)
+
+    def _pintar_barritas(self):
+        p = self.p
+        c = self.barritas
+        c.delete("all")
+        for i in range(self.NIVELES):
+            alto = 10 + i * 6
+            x = 4 + i * 29
+            activo = i < self.nivel
+            c.create_rectangle(x, 36 - alto, x + 22, 36, fill=p["ACCENT"] if activo else p["PLACEHOLDER"],
+                               outline="")
+        self.boton_mute.configure(text="🔇" if self.nivel == 0 else ("🔉" if self.nivel < 3 else "🔊"))
+
+    # ---------- interacción ----------
+    def _valor_en_x(self, x):
+        ancho = max(self.barra.winfo_width(), 120)
+        frac = (x - 12) / max(1, ancho - 24)
+        return min(max(frac, 0), 1) * self.duracion
+
+    def _barra_presionada(self, e):
+        self.arrastrando = True
+        self.valor = self._valor_en_x(e.x)
+        self._pintar_barra()
+
+    def _barra_arrastrada(self, e):
+        if self.arrastrando:
+            self.valor = self._valor_en_x(e.x)
+            self._pintar_barra()
+            self._texto_tiempo(self.valor)
+
+    def _barra_soltada(self, e):
+        if not self.arrastrando:
+            return
+        self.arrastrando = False
+        self.valor = self._valor_en_x(e.x)
+        if self.reproduciendo:
+            self.reproducir(self.valor)
+        else:
+            self.posicion_inicio = self.valor
+        self._pintar_barra()
+        self._texto_tiempo(self.valor)
+
+    def _barritas_click(self, e):
+        nivel = min(self.NIVELES, max(0, int((e.x - 2) // 29) + 1))
+        if nivel == self.nivel and nivel == 1:
+            nivel = 0
+        self.cambiar_volumen(nivel)
+
+    def silenciar(self):
+        if self.nivel > 0:
+            self._nivel_previo = self.nivel
+            self.cambiar_volumen(0)
+        else:
+            self.cambiar_volumen(self._nivel_previo or 3)
+
+    def cambiar_volumen(self, nivel):
+        self.nivel = int(nivel)
+        if pygame.mixer.get_init():
+            pygame.mixer.music.set_volume(self.nivel / self.NIVELES)
+        self._pintar_barritas()
+
+    def _texto_tiempo(self, posicion):
+        self.etiqueta_tiempo.configure(
+            text=f"{self.formato_tiempo(posicion)} / {self.formato_tiempo(self.duracion)}")
+
+    # ---------- reproducción ----------
     def reproducir(self, posicion=0):
         if not pygame.mixer.get_init():
             print("[ERROR] El mezclador de pygame no está inicializado.")
@@ -144,7 +252,7 @@ class Reproductor:
 
         try:
             pygame.mixer.music.load(self.ruta_audio)
-            pygame.mixer.music.set_volume(self.volumen.get() / 100)
+            pygame.mixer.music.set_volume(self.nivel / self.NIVELES)
 
             if posicion > 0:
                 pygame.mixer.music.play(start=posicion)
@@ -154,7 +262,9 @@ class Reproductor:
             self.posicion_inicio = posicion
             self.reproduciendo = True
             self.pausado = False
-            self.boton_play.configure(text="⏸ Pausar")
+            self._pintar_boton()
+            if self.on_play:
+                self.on_play()
 
         except Exception as e:
             print(f"[ERROR] No se pudo reproducir el audio: {e}")
@@ -164,18 +274,17 @@ class Reproductor:
             return
 
         if not self.reproduciendo:
-            self.reproducir(self.barra.get())
+            self.reproducir(self.valor)
             return
 
         if self.pausado:
             pygame.mixer.music.unpause()
             self.pausado = False
-            self.boton_play.configure(text="⏸ Pausar")
         else:
             self.posicion_inicio = self.obtener_posicion()
             pygame.mixer.music.pause()
             self.pausado = True
-            self.boton_play.configure(text="▶ Reanudar")
+        self._pintar_boton()
 
     def obtener_posicion(self):
         if self.pausado:
@@ -195,28 +304,10 @@ class Reproductor:
         self.reproduciendo = False
         self.pausado = False
         self.posicion_inicio = 0
-
-        self.boton_play.configure(text="▶ Reproducir")
-        self.barra.set(0)
-        self.etiqueta_tiempo.configure(
-            text=f"00:00 / {self.formato_tiempo(self.duracion)}"
-        )
-
-    def iniciar_arrastre(self):
-        self.arrastrando = True
-
-    def finalizar_arrastre(self):
-        self.arrastrando = False
-        posicion = self.barra.get()
-
-        if self.reproduciendo:
-            self.reproducir(posicion)
-        else:
-            self.posicion_inicio = posicion
-            self.etiqueta_tiempo.configure(
-                text=f"{self.formato_tiempo(posicion)} / "
-                     f"{self.formato_tiempo(self.duracion)}"
-            )
+        self.valor = 0.0
+        self._pintar_boton()
+        self._pintar_barra()
+        self._texto_tiempo(0)
 
     def actualizar(self):
         if not self.contenedor.winfo_exists():
@@ -229,10 +320,16 @@ class Reproductor:
                 self.detener()
 
             elif not self.arrastrando:
-                self.barra.set(posicion)
-                self.etiqueta_tiempo.configure(
-                    text=f"{self.formato_tiempo(posicion)} / "
-                         f"{self.formato_tiempo(self.duracion)}"
-                )
+                self.valor = posicion
+                self._pintar_barra()
+                self._texto_tiempo(posicion)
 
         self._after_id = self.contenedor.after(250, self.actualizar)
+
+    def _al_destruir(self, e):
+        """Al salir de la ficha del ave, el sonido se detiene."""
+        if e.widget is self.contenedor and self.reproduciendo and pygame.mixer.get_init():
+            try:
+                pygame.mixer.music.stop()
+            except Exception:
+                pass

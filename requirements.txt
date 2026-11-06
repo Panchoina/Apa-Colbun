@@ -1,2 +1,12 @@
-"psycopg[binary]"
+psycopg[binary]
 pygame
+ttkbootstrap
+pillow
+numpy
+opencv-python
+ultralytics
+supervision
+pyttsx3
+
+# Opcional (PC con tarjeta NVIDIA): YOLO corre en la GPU y la interfaz queda más fluida.
+# pip install --force-reinstall --no-deps torch==2.14.1 torchvision==0.29.1 --index-url https://download.pytorch.org/whl/cu130
