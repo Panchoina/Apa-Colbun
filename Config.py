@@ -39,6 +39,7 @@ ADMIN_PASS = "admin"
 ANCHO_INICIAL, ALTO_INICIAL = 1100, 720     # tamaño con que abre la ventana
 ANCHO_MINIMO, ALTO_MINIMO = 820, 560        # tamaño mínimo permitido
 ANCHO_COMPACTO = 980                        # bajo este ancho el menú muestra solo íconos
+ANCHO_CAMARA, ALTO_CAMARA = 960, 600        # tamaño con que abre la ventana de la cámara en vivo
 
 
 def obtener_ruta_sonido(nombre_archivo):

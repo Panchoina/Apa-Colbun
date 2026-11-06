@@ -46,7 +46,7 @@ class VistaAvesHoy:
                      font=self.f(18, titulo=True)).pack(pady=(8, 4))
             tk.Label(centro, text=self.t("empty_text"), bg=p["BG"], fg=p["MUTED"],
                      font=self.f(12)).pack(pady=(0, 18))
-            self.boton(centro, self.t("open_live"), lambda: self.ir("envivo"), "cta", tam=12).pack()
+            self.boton(centro, self.t("open_live"), self.abrir_camara, "cta", tam=12).pack()
             self._job_vista = self.app.after(REFRESCO_MS, self._refrescar_historial)
             return
 

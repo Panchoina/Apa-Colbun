@@ -99,10 +99,9 @@ class Narracion:
             filas = Historial.obtener_avistamientos_hoy()
             n = len(Historial.resumir_por_ave(filas))
             texto = self.t("voz_hoy").format(s=len(filas), n=n)
-        elif v == "envivo":
-            texto = self.t("intro_live")
         elif v.startswith("config"):
             texto = self.t("intro_settings")
         else:
             return                                  # trivia y admin no se anuncian
+                                                    # (la cámara se anuncia al abrir su ventana)
         self.hablar(texto)

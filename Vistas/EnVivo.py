@@ -1,19 +1,25 @@
 # =====================================================================
-# Vistas/EnVivo.py — cámara en vivo.
+# Vistas/EnVivo.py — cámara en vivo, en una ventana aparte.
 #
-# Contiene: video del motor de detección y tarjeta de "nuevo avistamiento".
+# El botón "Cámara en vivo" del menú abre una SEGUNDA ventana con el video; la
+# ventana principal sigue igual (se puede seguir navegando). Si ya está abierta,
+# el botón solo la trae al frente. Al cerrarla, el motor vuelve a analizar despacio.
+#
+# Contiene: abrir/cerrar la ventana, pintar el video (limpio, sin recuadros) y la
+# tarjeta no invasiva de "nuevo avistamiento".
 # Es una parte de la clase PanelAves (Interfaz.py): sus métodos usan `self`
-# para acceder a la ventana, los colores (self.p), los textos (self.t) y el resto.
+# para acceder a la aplicación, los colores (self.p), los textos (self.t) y el resto.
 # =====================================================================
 import tkinter as tk
 
 from PIL import Image, ImageOps, ImageTk
 
+from Config import ALTO_CAMARA, ANCHO_CAMARA
+
 try:
     import cv2
 except ImportError:
     cv2 = None
-
 
 # Colores de la "píldora" que indica el origen del video
 COLOR_EN_VIVO = ("#20A464", "#FFFFFF")      # verde: cámara IP conectada
@@ -23,23 +29,93 @@ TARJETA_VISIBLE_MS = 8000                   # cuánto dura la tarjeta de "nuevo 
 
 
 class VistaEnVivo:
-    """Video del motor de detección con los recuadros de las aves detectadas."""
+    """Ventana con el video de la cámara (o del video de respaldo)."""
 
-    def vista_envivo(self):
-        p = self.p
+    # =================================================================
+    # Abrir y cerrar la ventana
+    # =================================================================
+    def camara_abierta(self):
+        try:
+            return self._ventana_cam is not None and bool(self._ventana_cam.winfo_exists())
+        except tk.TclError:
+            return False
+
+    def abrir_camara(self):
+        """Abre la ventana de la cámara (o la trae al frente si ya está abierta)."""
+        if self.camara_abierta():
+            v = self._ventana_cam
+            v.deiconify()                           # por si estaba minimizada
+            v.lift()
+            v.focus_force()
+            return
+
+        v = self._ventana_cam = tk.Toplevel(self.app)
+        v.minsize(640, 400)
+        # Aparece un poco desplazada respecto de la ventana principal
+        x = self.app.winfo_rootx() + 60
+        y = self.app.winfo_rooty() + 40
+        v.geometry(f"{ANCHO_CAMARA}x{ALTO_CAMARA}+{x}+{y}")
+        v.protocol("WM_DELETE_WINDOW", self.cerrar_camara)
+        # F11 pantalla completa; Esc sale de pantalla completa
+        v.bind("<F11>", lambda e: v.attributes("-fullscreen", not bool(v.attributes("-fullscreen"))))
+        v.bind("<Escape>", lambda e: v.attributes("-fullscreen", False))
+
+        self._armar_camara()
+        self.motor.visible = True                   # el motor analiza más rápido mientras se mira
+        self.hablar(self.t("intro_live"))
+        self._pintar_camara()
+
+    def cerrar_camara(self):
+        """Cierra la ventana y deja al motor trabajando despacio en segundo plano."""
+        for nombre in ("_job_cam", "_job_tarjeta"):
+            job = getattr(self, nombre)
+            if job:
+                try:
+                    self.app.after_cancel(job)
+                except Exception:
+                    pass
+                setattr(self, nombre, None)
+        self.motor.visible = False
+        if self.camara_abierta():
+            self._ventana_cam.destroy()
+        self._ventana_cam = None
+        self.tarjeta_cam = None
+
+    def refrescar_camara(self):
+        """Rearma la ventana con el idioma, tema y tamaño de texto actuales
+        (se llama cuando el visitante cambia la configuración)."""
+        if self.camara_abierta():
+            self._armar_camara()
+
+    # =================================================================
+    # Contenido de la ventana
+    # =================================================================
+    def _armar_camara(self):
+        p, v = self.p, self._ventana_cam
+        for hijo in v.winfo_children():
+            hijo.destroy()
+        v.title(f"{self.t('nav_live')} · {self.t('app_title')}")
+        v.configure(bg=p["BG"])
+
+        # Franja con los colores de la marca, igual que en la ventana principal
+        franja = tk.Canvas(v, height=5, highlightthickness=0, bd=0, bg=p["SURFACE"])
+        franja.pack(fill="x")
+        franja.bind("<Configure>", lambda e: self._dibujar_franja(franja, e.width))
+
         # ---------- Recuadro del video ----------
-        marco = tk.Frame(self.contenido, bg=p["VIDEO"])
-        marco.pack(fill="both", expand=True, padx=18, pady=18)
+        marco = tk.Frame(v, bg=p["VIDEO"])
+        marco.pack(fill="both", expand=True, padx=12, pady=12)
         self.lbl_video = tk.Label(marco, bg=p["VIDEO"], fg="#C5CDD8", font=self.f(14),
                                   text=self.t("live_connecting"))
         self.lbl_video.pack(fill="both", expand=True)
-        self._foto_video, self._n_video = None, -1
+        self._foto_video, self._n_video = None, -1   # se repinta desde cero
+
         # "Píldora" arriba a la izquierda: EN VIVO o video grabado
         self.pill_cam = tk.Label(marco, text="", bg=COLOR_EN_VIVO[0], fg=COLOR_EN_VIVO[1],
                                  font=self.f(10, True), padx=12, pady=6)
         self.pill_cam.place(x=16, y=16)
 
-        # Tarjeta no invasiva de "nuevo avistamiento" (aparece abajo a la derecha y se oculta sola)
+        # ---------- Tarjeta de "nuevo avistamiento" (abajo a la derecha, se oculta sola) ----------
         t = self.tarjeta_cam = tk.Frame(marco, bg=p["SURFACE"], highlightthickness=2,
                                         highlightbackground=p["C3"], cursor="hand2")
         self.cam_foto = tk.Label(t, bg=p["PLACEHOLDER"])
@@ -56,12 +132,22 @@ class VistaEnVivo:
         # Tocar la tarjeta la cierra antes de tiempo
         for w in (t, self.cam_foto, textos, *textos.winfo_children()):
             w.bind("<Button-1>", lambda e: self._ocultar_tarjeta())
-        self._pintar_camara()
 
+    def _dibujar_franja(self, c, ancho):
+        p = self.p
+        c.delete("all")
+        tercio = ancho / 3
+        for i, color in enumerate((p["C1"], p["C2"], p["C3"])):
+            c.create_rectangle(i * tercio, 0, (i + 1) * tercio + 1, 5, fill=color, width=0)
+
+    # =================================================================
+    # Video
+    # =================================================================
     def _pintar_camara(self):
         """Muestra el último cuadro del motor. Se repite cada REFRESCO_VIDEO_MS mientras
-        el visitante esté en esta pantalla."""
-        if self.vista != "envivo":
+        la ventana esté abierta."""
+        self._job_cam = None
+        if not self.camara_abierta():
             return
         try:
             # Se le avisa al motor el tamaño del recuadro: así entrega el cuadro ya
@@ -93,15 +179,19 @@ class VistaEnVivo:
                 self.pill_cam.place(x=16, y=16)
             else:
                 self.pill_cam.place_forget()
-            self._job_vista = self.app.after(REFRESCO_VIDEO_MS, self._pintar_camara)
+            self._job_cam = self.app.after(REFRESCO_VIDEO_MS, self._pintar_camara)
         except tk.TclError:
-            pass                                    # la pantalla se cerró mientras tanto
+            pass                                    # la ventana se cerró mientras tanto
 
+    # =================================================================
+    # Nuevo avistamiento
+    # =================================================================
     def _nuevo_avistamiento(self, ev):
         """Tarjeta no invasiva abajo a la derecha cuando el motor confirma un ave.
-        `ev` viene de motor.eventos (ver Componentes/Camara.py). Fuera de esta pantalla
-        no se muestra nada: el avistamiento igual quedó guardado y aparece en "Aves de hoy"."""
-        if self.vista != "envivo" or self.tarjeta_cam is None:
+        `ev` viene de motor.eventos (ver Componentes/Camara.py). Si la ventana está
+        cerrada no se muestra nada: el avistamiento igual quedó guardado y aparece
+        en "Aves de hoy"."""
+        if not self.camara_abierta() or self.tarjeta_cam is None:
             return
         ave = self.ave_por_id(ev.get("id_ave"))
         nombre = ave["nombre"] if ave else ev["clase"]
@@ -126,6 +216,7 @@ class VistaEnVivo:
         self.hablar(f"{self.t('voz_nuevo')} {nombre}")
 
     def _ocultar_tarjeta(self):
+        self._job_tarjeta = None
         try:
             if self.tarjeta_cam is not None:
                 self.tarjeta_cam.place_forget()

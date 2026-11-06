@@ -91,7 +91,11 @@ class PanelAves(Diseno, Narracion, VistaInicio, VistaDetalle, VistaTrivia, Vista
         self._carrusel = None
         self._desplazable = None
         self._n_historial = 0
-        self.tarjeta_cam = None
+
+        # ---------- Ventana de la cámara en vivo (ver Vistas/EnVivo.py) ----------
+        self._ventana_cam = None            # la segunda ventana, si está abierta
+        self._job_cam = None                # repintado del video
+        self.tarjeta_cam = None             # tarjeta de "nuevo avistamiento"
 
         # ---------- Comunicación con los hilos ----------
         self._tareas = queue.Queue()        # trabajo que los hilos dejan para la interfaz
@@ -151,7 +155,6 @@ class PanelAves(Diseno, Narracion, VistaInicio, VistaDetalle, VistaTrivia, Vista
             url=self.url_camara, video_respaldo=VIDEO_RESPALDO, umbral=self.umbral,
             espera_siguiente_votacion=self.intervalo_registro)
         Historial.precargar()
-        self.motor.nombre_de = self._nombre_clase
         self.motor.iniciar()
 
         # ---------- Tareas periódicas ----------
@@ -205,11 +208,6 @@ class PanelAves(Diseno, Narracion, VistaInicio, VistaDetalle, VistaTrivia, Vista
             estilo.append("italic")
         tam = max(7, int(size * self.escala))
         return (familia, tam, " ".join(estilo)) if estilo else (familia, tam)
-
-    def _nombre_clase(self, clase):
-        """Nombre visible (en el idioma actual) de una clase del modelo YOLO."""
-        ave = self.ave_por_id(Historial.CLASES_AVE.get(clase))
-        return ave["nombre"] if ave else clase
 
     def ave_por_id(self, id_ave):
         return next((a for a in AVES if a["id"] == id_ave), None)
@@ -313,21 +311,19 @@ class PanelAves(Diseno, Narracion, VistaInicio, VistaDetalle, VistaTrivia, Vista
         self._compacto = self.app.winfo_width() < ANCHO_COMPACTO or self.escala > 1.25
         viejo = self.root
         self.root = tk.Frame(self.app, bg=self.p["BG"])   # se arma sin mostrarse (sin parpadeos)
-        self.tarjeta_cam = None
         self.header()
         self.franja()
         self.contenido = tk.Frame(self.root, bg=self.p["BG"])
         self.contenido.pack(fill="both", expand=True)
         self._desplazable = None
         getattr(self, "vista_" + self.vista)()          # por ejemplo vista_inicio()
-        if getattr(self, "motor", None) is not None:
-            self.motor.visible = self.vista == "envivo"   # analiza más rápido si alguien mira
         self.root.pack(fill="both", expand=True)
         viejo.destroy()
 
     def _cancelar_jobs(self):
         """Cancela las tareas con after() de la pantalla anterior (carrusel, refrescos…)."""
-        for nombre in ("_job_vista", "_job_ancho", "_job_tarjeta"):
+        # (La ventana de la cámara tiene sus propias tareas y no se toca al navegar)
+        for nombre in ("_job_vista", "_job_ancho"):
             job = getattr(self, nombre)
             if job:
                 try:
@@ -402,6 +398,7 @@ class PanelAves(Diseno, Narracion, VistaInicio, VistaDetalle, VistaTrivia, Vista
     # Cierre
     # =================================================================
     def cerrar_app(self):
+        self.cerrar_camara()
         self.motor.detener()
         self.narrador.cerrar()
         self.app.destroy()

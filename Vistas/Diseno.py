@@ -137,10 +137,12 @@ class Diseno:
         nav = tk.Frame(h, bg=p["SURFACE"])
         nav.pack(side="left")
         for icono, clave, destino in (("⌂", "nav_home", "inicio"), ("🐦", "nav_today", "historial"),
-                                      ("📹", "nav_live", "envivo"), ("⚙", "nav_settings", "config")):
+                                      ("📹", "nav_live", "camara"), ("⚙", "nav_settings", "config")):
             texto = icono if self._compacto else f"{icono}  {self.t(clave)}"
             estilo = "primario" if destino == activo else "fantasma"
-            self.boton(nav, texto, lambda d=destino: self.ir(d), estilo, tam=11,
+            # La cámara en vivo no es una pantalla: abre su propia ventana
+            comando = self.abrir_camara if destino == "camara" else (lambda d=destino: self.ir(d))
+            self.boton(nav, texto, comando, estilo, tam=11,
                        padx=14 if self._compacto else 18).pack(side="left", padx=3)
 
         # Derecha (según el manual de marca el logo va arriba a la derecha)

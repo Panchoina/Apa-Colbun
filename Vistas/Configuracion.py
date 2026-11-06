@@ -160,6 +160,7 @@ class VistaConfiguracion:
         self.subtitulos = self.v_subs.get()
         self.aplicar_tema()
         self.app.after(10, self.construir)   # reconstruye fuera del callback del widget
+        self.app.after(10, self.refrescar_camara)   # la ventana de la cámara también cambia
 
     def restablecer(self):
         """Vuelve todas las preferencias del visitante a sus valores iniciales."""

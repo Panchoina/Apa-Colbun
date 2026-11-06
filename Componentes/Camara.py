@@ -8,7 +8,7 @@ El motor arranca solo junto con la aplicación y trabaja todo el día:
   * Cada vez que confirma un ave, guarda la foto, registra el avistamiento en
     PostgreSQL y deja un evento en `motor.eventos` para que la interfaz muestre
     la tarjeta de "nuevo avistamiento".
-La interfaz solo pide el último fotograma con `obtener_estado()`.
+La interfaz pide el cuadro ya listo para mostrar con `obtener_vista()`.
 """
 import datetime
 import os
@@ -27,7 +27,6 @@ try:
 except ImportError:
     YOLO = None
 
-from Negocio import Catalogo
 from Negocio.Historial import CLASES_AVE, guardar_captura, registrar_avistamiento
 
 # Carpeta raíz del proyecto (aquí debe estar best.pt).
@@ -167,14 +166,11 @@ class MotorDeteccion:
 
         self.model = None
         self._modelo_intentado = False
-        self.box_annotator = None
-        self.label_annotator = None
 
         self._reiniciar_votacion()
 
     # ---------- control ----------
-    visible = False    # True solo mientras el visitante mira la cámara en vivo
-    nombre_de = None   # función opcional clase -> nombre en el idioma actual
+    visible = False    # True solo mientras la ventana de la cámara en vivo está abierta
     tam_vista = None   # (ancho, alto) del recuadro de video en la interfaz
     _vista = None      # último cuadro ya listo para mostrar (RGB y del tamaño del recuadro)
     _n_vista = 0       # contador: la interfaz solo repinta cuando cambia
@@ -206,7 +202,7 @@ class MotorDeteccion:
             self.reiniciar()
 
     def obtener_estado(self):
-        """Último fotograma anotado (BGR) y su origen: connected | fallback | error | idle."""
+        """Último fotograma (BGR) y su origen: connected | fallback | error | idle."""
         with self._lock:
             return self._frame, self._estado
 
@@ -268,22 +264,6 @@ class MotorDeteccion:
                 print(f"[INFO] Detección en CPU ({torch.get_num_threads()} hilos)")
         except Exception as error:
             print(f"[AVISO] No se pudo configurar PyTorch: {error}")
-        # Colores de la marca Colbún.
-        try:
-            azul = sv.Color.from_hex("#00B2E6")
-            blanco = sv.Color.from_hex("#FFFFFF")
-            self.box_annotator = sv.RoundBoxAnnotator(color=azul, thickness=3)
-            self.label_annotator = sv.LabelAnnotator(
-                color=azul, text_color=blanco, text_scale=0.7, text_thickness=2, text_padding=8)
-        except Exception:
-            self.box_annotator = sv.RoundBoxAnnotator()
-            self.label_annotator = sv.LabelAnnotator()
-
-    @staticmethod
-    def nombre_visible(clase):
-        """Nombre en inglés para mostrar al visitante (la clase YOLO está en español)."""
-        datos = Catalogo.info(CLASES_AVE.get(clase))
-        return datos["name"] if datos else clase
 
     # ---------- hilo principal ----------
     def _trabajo(self, stop):
@@ -292,17 +272,16 @@ class MotorDeteccion:
             fuente = FuenteCamara(self.url, self.video_respaldo)
             for frame, estado in fuente.iterar_frames(stop):
                 inicio = time.monotonic()
-                anotado = frame
                 if self.model is not None:
                     try:
-                        anotado = self._detectar(frame)
+                        self._detectar(frame)           # solo cuenta votos: el video no se modifica
                     except Exception as error:
                         print(f"[ERROR] Durante la detección: {error}")
                 if stop.is_set():
                     break
-                vista = self._preparar_vista(anotado)
+                vista = self._preparar_vista(frame)
                 with self._lock:
-                    self._frame = anotado
+                    self._frame = frame
                     self._estado = estado
                     if vista is not None:
                         self._vista = vista
@@ -326,6 +305,8 @@ class MotorDeteccion:
                     self._estado = "idle"
 
     def _detectar(self, frame):
+        """Corre YOLO sobre el cuadro y suma los votos de cada especie detectada.
+        Al visitante se le muestra el video limpio: sin recuadros ni nombres."""
         ahora = time.monotonic()
         if self._half:
             try:   # media precisión en la GPU: más rápido y da las mismas detecciones
@@ -340,22 +321,13 @@ class MotorDeteccion:
         if detecciones.confidence is not None:
             detecciones = detecciones[detecciones.confidence > self.umbral]
 
-        # En pantalla solo se muestra el nombre del ave (nada de porcentajes).
-        etiquetas = []
+        # Cada detección es un voto para su especie (con su recorte para la foto)
         if detecciones.class_id is not None and detecciones.confidence is not None:
             for class_id, confianza, caja in zip(
                     detecciones.class_id, detecciones.confidence, detecciones.xyxy):
                 clase = str(self.model.names[int(class_id)])
-                etiquetas.append(self.nombre_de(clase) if self.nombre_de else self.nombre_visible(clase))
                 self._votar(clase, float(confianza), caja, frame, ahora)
         self._cerrar_votacion_si_corresponde(ahora)
-
-        if not self.visible:
-            return frame
-        anotado = self.box_annotator.annotate(scene=frame.copy(), detections=detecciones)
-        anotado = self.label_annotator.annotate(
-            scene=anotado, detections=detecciones, labels=etiquetas)
-        return anotado
 
     def _votar(self, clase, confianza, caja, frame, ahora):
         # Mientras dura la pausa entre avistamientos no se cuentan votos.
