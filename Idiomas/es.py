@@ -1,0 +1,197 @@
+# =====================================================================
+# Idiomas/es.py — textos de la interfaz en español.
+#
+# Cada clave debe existir también en el otro idioma (Idiomas/__init__.py lo revisa
+# al iniciar). Los textos con {n}, {s} o {total} se completan con .format().
+# =====================================================================
+
+ES = {
+
+    # ---------- General ----------
+    "app_title": "Aves del Parque Angostura",
+    "lang_btn": "EN",
+
+    # ---------- Encabezado y navegación ----------
+    "nav_home": "Inicio",
+    "nav_today": "Aves de hoy",
+    "nav_live": "Cámara en vivo",
+    "nav_settings": "Configuración",
+    "voice_on": "🔊 Voz: Sí",
+    "voice_off": "🔇 Voz: No",
+    "back": "←  Volver",
+    "back_birds": "←  Todas las aves",
+
+    # ---------- Inicio ----------
+    "hero_title": "CONOCE LAS AVES DE ANGOSTURA",
+    "hero_sub": "Toca un ave para escuchar su canto, descubrir sus secretos y responder una trivia rápida.",
+    "seen_today": "● Vista hoy",
+    "species_today": "especies avistadas hoy",
+
+    # ---------- Ficha del ave ----------
+    "photos_today": "📸  Fotos de hoy",
+    "photo_one": "📸  Foto",
+    "photo_ref": "Foto de referencia",
+    "spotted_at": "Avistada hoy a las",
+    "no_photos": "Aún no hay fotos de esta ave hoy. Aparecerán aquí automáticamente apenas la cámara la vea.",
+    "habitat": "Hábitat",
+    "diet": "Alimentación",
+    "local_name": "También llamada",
+    "did_you_know": "💡  ¿SABÍAS QUE…?",
+    "read_aloud": "🔊  Léemelo en voz alta",
+    "pause_read": "⏸  Pausar",
+    "resume_read": "▶  Continuar",
+    "quiz_btn": "🧠  Pon a prueba tus conocimientos · 5 preguntas",
+
+    # ---------- Reproductor de sonido ----------
+    "rp_hear": "Escucha su canto",
+    "rp_nosound": "Aún no hay sonido para esta ave.",
+    "rp_noload": "No se pudo cargar el sonido.",
+    "rp_play": "▶ Reproducir",
+    "rp_stop": "■ Detener",
+    "rp_pause": "⏸ Pausa",
+    "rp_resume": "▶ Continuar",
+    "rp_volume": "Volumen",
+
+    # ---------- Trivia ----------
+    "quiz_for": "TRIVIA",
+    "question_of": "Pregunta",
+    "of": "de",
+    "next_q": "Siguiente pregunta  →",
+    "see_score": "Ver mi puntaje  →",
+    "correct": "✔  ¡Correcto! ",
+    "wrong": "✘  No es esa. ",
+    "your_score": "Tu puntaje",
+    "play_again": "Intentar de nuevo",
+    "back_to_bird": "Volver al ave",
+    "score_5": "¡Perfecto! Eres un verdadero experto en aves. 🏆",
+    "score_good": "¡Muy bien! Conoces bien a las aves. 🌟",
+    "score_low": "¡Buen intento! Lee sobre esta ave y vuelve a intentarlo. 🐦",
+
+    # ---------- Aves de hoy ----------
+    "today_title": "HOY EN EL HUMEDAL",
+    "today_sub": "Estas son las aves que nuestra cámara ha visto hoy.",
+    "sightings": "avistamientos",
+    "different_species": "especies distintas",
+    "busiest": "Hora con más actividad",
+    "most_seen": "La más vista",
+    "last_seen": "Vista por última vez a las",
+    "seen_once": "Vista 1 vez hoy",
+    "seen_times": "Vista {n} veces hoy",
+    "empty_title": "Aún no hay aves avistadas hoy",
+    "empty_text": "Abre la cámara en vivo: ¡pueden aparecer en cualquier momento!",
+    "open_live": "📹  Abrir la cámara en vivo",
+
+    # ---------- Cámara en vivo ----------
+    "live_on": "●  EN VIVO desde el humedal",
+    "live_rec": "▶  Mostrando video grabado",
+    "live_connecting": "Conectando con la cámara…",
+    "live_error": "El video no está disponible por ahora.",
+    "no_cv": "La vista de cámara necesita OpenCV instalado.",
+    "new_sighting": "NUEVO AVISTAMIENTO",
+
+    # ---------- Configuración ----------
+    "settings_title": "Configuración",
+    "accessibility": "Accesibilidad",
+    "appearance": "Apariencia",
+    "language": "Idioma",
+    "admin_panel": "Zona del personal",
+    "text_size": "Tamaño del texto",
+    "normal": "Normal",
+    "large": "Grande",
+    "xlarge": "Muy grande",
+    "contrast": "Alto contraste",
+    "contrast_d": "Colores fuertes, más fáciles de ver.",
+    "narration": "Narrador de voz",
+    "narration_d": "Lee en voz alta las pantallas, los botones, las preguntas y los nuevos avistamientos.",
+    "test_voice": "🔊  Probar la voz",
+    "test_voice_text": "¡Hola! Soy tu guía de aves.",
+    "subtitles": "Subtítulos de sonido",
+    "subtitles_d": "Muestra un subtítulo en pantalla cuando suena un ave.",
+    "caption_text": "♪  Sonando el canto de",
+    "theme": "Tema",
+    "light": "Claro",
+    "dark": "Oscuro",
+    "theme_note": "El alto contraste está activado, por eso el tema no tiene efecto.",
+    "reset": "Restablecer valores",
+    "no_tts": "La voz no está instalada. Ejecuta: pip install pyttsx3",
+    "voice_hello": "Voz activada.",
+    "on": "SÍ",
+    "off": "NO",
+    "lang_note": "Idioma",
+    "lang_d": "Elige el idioma de las pantallas y de la voz.",
+
+    # ---------- Narrador (lo que dice la voz) ----------
+    "intro_home": "Inicio. Toca un ave para conocerla.",
+    "intro_live": "Cámara en vivo. Los nuevos avistamientos aparecerán aquí.",
+    "intro_settings": "Configuración.",
+    "voz_dato": "¿Sabías que?",
+    "voz_pregunta": "Pregunta {n}.",
+    "voz_puntaje": "Obtuviste {n} de {total}.",
+    "voz_nuevo": "Nuevo avistamiento.",
+    "voz_hoy": "Aves de hoy. {s} avistamientos de {n} especies distintas.",
+    "voice_pressed": "",
+
+    # ---------- Fechas ----------
+    "dias": ["lunes", "martes", "miércoles", "jueves", "viernes", "sábado", "domingo"],
+    "meses": [
+        "enero", "febrero", "marzo", "abril", "mayo", "junio", "julio", "agosto", "septiembre", "octubre",
+        "noviembre", "diciembre",
+    ],
+
+    # ---------- Administrador: acceso ----------
+    "admin_title": "Acceso del personal",
+    "user": "Usuario",
+    "password": "Contraseña",
+    "login": "Ingresar",
+    "login_error": "Usuario o contraseña incorrectos",
+
+    # ---------- Administrador: lista de aves y detección ----------
+    "admin_birds": "Aves registradas",
+    "detection": "⚙  Configuración de detección",
+    "exit_admin": "Salir",
+    "detection_help": "Solo el personal debe cambiar estos valores.",
+    "conf": "Umbral de confianza",
+    "cam_url": "URL de la cámara",
+    "reg_interval": "Pausa entre avistamientos (segundos)",
+    "apply": "Aplicar",
+    "applied": "Configuración aplicada",
+
+    # ---------- Administrador: edición de un ave ----------
+    "editing": "Editando",
+    "name": "Nombre",
+    "description": "Descripción",
+    "status": "Estado",
+    "image": "Imagen",
+    "audio": "Audio",
+    "edit": "Editar",
+    "save": "Guardar cambios",
+    "saving": "Guardando…",
+    "saved": "Cambios guardados",
+    "save_error": "No se pudo guardar en la base de datos",
+    "active": "Activa",
+    "inactive": "Inactiva",
+    "choose": "Examinar…",
+    "lang_es": "Español",
+    "lang_en": "Inglés",
+    "fun_fact": "Dato curioso",
+    "required_name": "El nombre en español es obligatorio",
+    "copy_error": "No se pudo copiar el archivo",
+    "discard_edit": "¿Descartar los cambios sin guardar?",
+
+    # ---------- Administrador: traducción automática ----------
+    "translate": "Traducir al inglés  ▸",
+    "translating": "Traduciendo…",
+    "auto_note": "⚠ Traducción automática: revísala antes de guardar.",
+    "no_translator": "Traductor no instalado",
+    "nothing_translate": "No hay nada que traducir: primero cambia el texto en español.",
+
+    # ---------- Administrador: restablecer predeterminado ----------
+    "restore": "↺  Restablecer predeterminado",
+    "restore_confirm": (
+        "Se borrarán los cambios del personal para {n} (en español e inglés) y volverán los textos, "
+        "la imagen y el sonido originales. El ave también quedará activa.\n\n¿Continuar?"
+    ),
+    "restored": "Textos originales restablecidos",
+    "restore_error": "No se pudo restablecer",
+    "nothing_restore": "Esta ave no tiene cambios que deshacer.",
+}

@@ -1,32 +1,22 @@
+# =====================================================================
+# Componentes/Reproductor.py — reproductor del canto de un ave.
+#
+# Diseño grande y amigable para pantalla táctil: botón redondo de reproducir/pausa,
+# barra de progreso que se puede tocar o arrastrar y volumen con 5 barritas.
+# Usa pygame.mixer (se inicia en Interfaz.py). La ruta del audio la resuelve
+# Config.obtener_ruta_sonido antes de crear el reproductor.
+# =====================================================================
 import os
 import tkinter as tk
+
 import pygame
 
-
-# ==========================================
-# RUTAS
-# ==========================================
-
-BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-CARPETA_SONIDOS = os.path.join(BASE_DIR, "Style", "Sound")
-
-
-def obtener_ruta_sonido(nombre_archivo):
-    if not nombre_archivo:
-        return None
-
-    ruta = os.path.join(CARPETA_SONIDOS, nombre_archivo)
-    return ruta if os.path.isfile(ruta) else None
-
-
+# Colores por defecto (la interfaz pasa su paleta, así respeta el tema elegido)
 PALETA_BASE = dict(SURFACE="#FFFFFF", HOVER="#E8F5FA", PLACEHOLDER="#E3EAEE", BORDER="#D5DEE4",
                    ACCENT="#1E70B6", ON_ACCENT="#FFFFFF", CTA="#FF8031", TEXT="#2B2F33", MUTED="#5F6468")
 
 
-# ==========================================
-# REPRODUCTOR (diseño grande y amigable)
-# ==========================================
-
+# Caché de duraciones: leerla obliga a decodificar todo el mp3 (~20 ms)
 _DURACIONES = {}   # ruta del audio -> duración en segundos
 
 
@@ -194,6 +184,7 @@ class Reproductor:
 
     # ---------- interacción ----------
     def _valor_en_x(self, x):
+        """Segundo del audio que corresponde a la posición x (en píxeles) de la barra."""
         ancho = max(self.barra.winfo_width(), 120)
         frac = (x - 12) / max(1, ancho - 24)
         return min(max(frac, 0), 1) * self.duracion
@@ -214,6 +205,7 @@ class Reproductor:
             return
         self.arrastrando = False
         self.valor = self._valor_en_x(e.x)
+        # Si estaba sonando, salta a ese punto; si no, empezará desde ahí al reproducir
         if self.reproduciendo:
             self.reproducir(self.valor)
         else:
@@ -222,8 +214,9 @@ class Reproductor:
         self._texto_tiempo(self.valor)
 
     def _barritas_click(self, e):
+        # Cada barrita mide 29 px: se calcula cuál se tocó (1 a 5)
         nivel = min(self.NIVELES, max(0, int((e.x - 2) // 29) + 1))
-        if nivel == self.nivel and nivel == 1:
+        if nivel == self.nivel and nivel == 1:      # tocar otra vez la primera = silencio
             nivel = 0
         self.cambiar_volumen(nivel)
 

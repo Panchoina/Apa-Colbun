@@ -1,12 +1,24 @@
-from datetime import datetime
-from Negocio.Database import obtener_conexion
+# =====================================================================
+# Negocio/Historial.py — avistamientos: guardar y consultar.
+#
+# Contiene, por secciones:
+#   Guardar         foto en Capturas/<especie>/ y registro en PostgreSQL (tablas tiempo + historial)
+#   Consultas       último avistamiento e historial completo
+#   Aves de hoy     avistamientos del día (base de datos en un hilo + fotos de la carpeta)
+#   Resúmenes       una foto por intervalo, conteo por especie y hora con más actividad
+# =====================================================================
 import os
 import re
 import threading
 import time
+from datetime import datetime
+
 import cv2
 
-# Equivalencia entre las clases YOLO y PostgreSQL.
+from Negocio.Database import obtener_conexion
+
+# Equivalencia entre las clases del modelo YOLO (best.pt) y el id_ave de PostgreSQL.
+# Los nombres deben ser idénticos a los del modelo (incluidas mayúsculas y faltas).
 CLASES_AVE = {
     "Tagua comun": 1,
     "Cisne de cuello negro": 2,
@@ -25,7 +37,7 @@ BASE_DIR = os.path.dirname(
 CARPETA_CAPTURAS = os.path.join(BASE_DIR, "Capturas")
 
 # Avistamientos que no se pudieron guardar en PostgreSQL (por ejemplo, si la base
-# de datos está caída). Así el visitante igual los ve en "Today's birds".
+# de datos está caída). Así el visitante igual los ve en "Aves de hoy".
 _RESPALDO = []
 # Cache de la consulta del día, para no golpear la base en cada pantalla.
 _CACHE_SEGUNDOS = 10
@@ -46,7 +58,10 @@ def _invalidar_cache():
     _ESTADO["t"] = 0.0
 
 
-# AQUI GUARDAMOS LA URL DE LA CAPTURA CUANDO SE AVISTA UN AVE
+# ---------------------------------------------------------------------------
+# Guardar un avistamiento
+# ---------------------------------------------------------------------------
+# Guarda la foto de la captura cuando se confirma un ave y devuelve su ruta relativa
 def guardar_captura(nombre_ave, frame):
     try:
         # Crear carpeta de la especie.
@@ -71,7 +86,7 @@ def guardar_captura(nombre_ave, frame):
         return None
 
 
-# REGISTRAR AVISTAMIENTO EN LA DB
+# Registra el avistamiento en la base de datos (tablas tiempo + historial)
 def registrar_avistamiento(nombre_ave, confianza, urlimagen=None):
     # Obtener el ID correspondiente a la clase YOLO.
     id_ave = CLASES_AVE.get(nombre_ave)
@@ -137,7 +152,10 @@ def registrar_avistamiento(nombre_ave, confianza, urlimagen=None):
         return None
 
 
-# PARA EL HISTORIAL EN EL MODULO DE LA CÁMARA, MOSTRAR EL ULTIMO AVISTAMIENTO
+# ---------------------------------------------------------------------------
+# Consultas
+# ---------------------------------------------------------------------------
+# Último avistamiento registrado (con los datos del ave)
 def obtener_ultimo_avistamiento():
     try:
         with obtener_conexion() as conexion:
@@ -168,7 +186,7 @@ def obtener_ultimo_avistamiento():
         return None
 
 
-# OBTENER EL HISTORIAL COMPLETO
+# Historial completo, del más reciente al más antiguo
 def obtener_historial():
     try:
         with obtener_conexion() as conexion:
@@ -197,7 +215,7 @@ def obtener_historial():
 
 
 # ---------------------------------------------------------------------------
-# Vista del visitante: avistamientos de HOY (sin confianza ni datos técnicos)
+# Aves de hoy (vista del visitante: sin confianza ni datos técnicos)
 # ---------------------------------------------------------------------------
 # La consulta a PostgreSQL se hace en un hilo aparte: la interfaz nunca espera a la
 # base de datos. Además se leen las fotos de la carpeta Capturas, así el carrusel
@@ -299,6 +317,9 @@ def obtener_avistamientos_hoy(forzar=False):
     return filas
 
 
+# ---------------------------------------------------------------------------
+# Resúmenes
+# ---------------------------------------------------------------------------
 def filtrar_por_intervalo(filas, minutos=60):
     """Deja como máximo una foto cada `minutos` minutos (de la más antigua a la más nueva)."""
     elegidas, ultimo = [], None
