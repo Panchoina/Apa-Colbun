@@ -166,6 +166,10 @@ ES = {
     "reg_interval": "Pausa entre avistamientos (segundos)",
     "apply": "Aplicar",
     "applied": "Configuración aplicada",
+    "detection_remote": (
+        "Modo separado: la detección la hace Detector.py. Estos valores solo cambian el video de "
+        "esta pantalla; para la detección, edita Config.py en el PC del detector."
+    ),
 
     # ---------- Administrador: edición de un ave ----------
     "editing": "Editando",

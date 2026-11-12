@@ -169,6 +169,10 @@ EN = {
     "reg_interval": "Pause between sightings (seconds)",
     "apply": "Apply",
     "applied": "Settings applied",
+    "detection_remote": (
+        "Separate mode: detection runs in Detector.py. These values only affect the video on this "
+        "screen; to change detection, edit Config.py on the detector PC."
+    ),
 
     # ---------- Administrador: edición de un ave ----------
     "editing": "Editing",

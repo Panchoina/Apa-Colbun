@@ -28,10 +28,11 @@ from PIL import Image
 import Estilo
 import Idiomas
 from Config import (ALTO_INICIAL, ALTO_MINIMO, ANCHO_COMPACTO, ANCHO_INICIAL, ANCHO_MINIMO,
-                    CARPETA_FUENTES, INTERVALO_REGISTRO, UMBRAL_CONFIANZA, URL_CAMARA, VIDEO_RESPALDO,
-                    obtener_ruta_sonido)
+                    CARPETA_FUENTES, INTERVALO_REGISTRO, MODO_DETECCION, REVISION_AVISTAMIENTOS_S,
+                    UMBRAL_CONFIANZA, URL_CAMARA, VIDEO_RESPALDO, obtener_ruta_sonido)
 from Componentes.Camara import MotorDeteccion           # cámara IP / video de respaldo + YOLO
 from Componentes.Narrador import Narrador               # voz de la aplicación (accesibilidad)
+from Componentes.Receptor import ReceptorAvistamientos  # avistamientos desde otro PC (modo separado)
 from Componentes.Reproductor import precargar_duraciones
 from Componentes.Widgets import Desplazable
 from Negocio import Historial, Textos
@@ -163,11 +164,19 @@ class PanelAves(Diseno, Narracion, Pasaporte, VistaInicio, VistaDetalle, VistaTr
 
         # ---------- Motor de detección ----------
         # Arranca solo y trabaja todo el día (no hay botón de iniciar/detener).
+        # En modo "separado" (Config.py) este motor solo lee el video para la ventana de
+        # la cámara; los avistamientos los detecta Detector.py y llegan por la base de datos.
+        self.separado = MODO_DETECCION == "separado"
         self.motor = MotorDeteccion(
             url=self.url_camara, video_respaldo=VIDEO_RESPALDO, umbral=self.umbral,
-            espera_siguiente_votacion=self.intervalo_registro)
+            espera_siguiente_votacion=self.intervalo_registro, detectar=not self.separado)
         Historial.precargar()
         self.motor.iniciar()
+        self.receptor = None
+        if self.separado:
+            print("[INFO] Modo separado: la detección la hace Detector.py")
+            self.receptor = ReceptorAvistamientos(self.motor.eventos, REVISION_AVISTAMIENTOS_S)
+            self.receptor.iniciar()
 
         # ---------- Tareas periódicas ----------
         self.app.after(400, self._bucle_eventos)        # avistamientos nuevos y resultados de hilos
@@ -415,6 +424,8 @@ class PanelAves(Diseno, Narracion, Pasaporte, VistaInicio, VistaDetalle, VistaTr
     # =================================================================
     def cerrar_app(self):
         self.cerrar_camara()
+        if self.receptor is not None:
+            self.receptor.detener()
         self.motor.detener()
         self.narrador.cerrar()
         self.app.destroy()

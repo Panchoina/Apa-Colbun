@@ -27,7 +27,7 @@ try:
 except ImportError:
     YOLO = None
 
-from Negocio.Historial import CLASES_AVE, guardar_captura, registrar_avistamiento
+from Negocio.Historial import CLASES_AVE, foto_a_bytes, guardar_captura, registrar_avistamiento
 
 # Carpeta raíz del proyecto (aquí debe estar best.pt).
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -143,7 +143,10 @@ class FuenteCamara:
 
 class MotorDeteccion:
     def __init__(self, url, video_respaldo, umbral=0.70,
-                 duracion_votacion=5, espera_siguiente_votacion=10, min_votos=5):
+                 duracion_votacion=5, espera_siguiente_votacion=10, min_votos=5, detectar=True):
+        # detectar=False: solo lee el video (para mostrarlo), sin YOLO ni avistamientos.
+        # Lo usa el kiosco en modo "separado", cuando la detección la hace Detector.py.
+        self.detectar = detectar
         self.url = url
         self.video_respaldo = video_respaldo
         self.umbral = umbral
@@ -267,7 +270,8 @@ class MotorDeteccion:
 
     # ---------- hilo principal ----------
     def _trabajo(self, stop):
-        self._cargar_modelo()
+        if self.detectar:
+            self._cargar_modelo()
         try:
             fuente = FuenteCamara(self.url, self.video_respaldo)
             for frame, estado in fuente.iterar_frames(stop):
@@ -289,7 +293,8 @@ class MotorDeteccion:
                 # Máximo ~30 cuadros por segundo (y evita adelantar el video de respaldo).
                 # Si nadie mira el video, se analiza solo unas 4 veces por segundo
                 # para no ralentizar el resto de la aplicación.
-                objetivo = 0.033 if self.visible else 0.25
+                # Sin detección (modo separado) y sin nadie mirando, casi no hace falta leer.
+                objetivo = 0.033 if self.visible else (0.25 if self.detectar else 1.0)
                 pausa = objetivo - (time.monotonic() - inicio)
                 if pausa > 0:
                     time.sleep(pausa)
@@ -379,7 +384,9 @@ class MotorDeteccion:
             print(f"[AVISO] Clase no registrada: {clase}")
             return
         ruta = guardar_captura(nombre_ave=clase, frame=imagen)
-        registrar_avistamiento(nombre_ave=clase, confianza=confianza, urlimagen=ruta)
+        # La foto también va dentro de la base: así otro PC (el kiosco) la puede mostrar
+        registrar_avistamiento(nombre_ave=clase, confianza=confianza, urlimagen=ruta,
+                               foto=foto_a_bytes(imagen))
         self.eventos.put({
             "clase": clase,
             "id_ave": id_ave,

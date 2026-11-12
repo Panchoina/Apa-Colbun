@@ -13,6 +13,15 @@ CARPETA_SONIDOS = os.path.join(BASE_DIR, "Style", "Sound")      # cantos de las 
 CARPETA_FUENTES = os.path.join(BASE_DIR, "Style", "Fonts")      # Montserrat .ttf (opcional)
 RUTA_LOGO = os.path.join(BASE_DIR, "Style", "Brand", "logo_colbun.png")
 
+# ---------- Dónde se hace la detección ----------
+#   "integrado": la app detecta las aves ella misma (todo en un solo PC, como siempre).
+#   "separado":  la detección la hace Detector.py (en este u otro PC) y la app solo lee
+#                los avistamientos desde la base de datos. La ventana de cámara en vivo
+#                muestra el video directo de la cámara, sin YOLO.
+MODO_DETECCION = "integrado"
+# En modo separado: cada cuántos segundos la app revisa si llegaron avistamientos
+REVISION_AVISTAMIENTOS_S = 3
+
 # ---------- Cámara y detección (valores iniciales) ----------
 # El personal puede cambiarlos en caliente desde el panel de administrador.
 # URL de la cámara IP. Si no responde, el sistema cambia solo al video de respaldo.

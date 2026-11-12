@@ -90,6 +90,9 @@ class VistaAdmin:
         caja = self.caja_config("⚙  " + self.t("detection"))
         tk.Label(caja, text=self.t("detection_help"), bg=self.p["SURFACE"], fg=self.p["MUTED"],
                  font=self.f(10)).pack(anchor="w")
+        if self.separado:   # estos valores no llegan a Detector.py (corre aparte, con su Config.py)
+            tk.Label(caja, text=self.t("detection_remote"), bg=self.p["SURFACE"], fg=self.p["CTA"],
+                     font=self.f(10, True), wraplength=560, justify="left").pack(anchor="w", pady=(6, 0))
         # Umbral de confianza (deslizador de 0.30 a 0.95 con el valor a la derecha)
         self.etiqueta(caja, self.t("conf"))
         fila = tk.Frame(caja, bg=self.p["SURFACE"])
