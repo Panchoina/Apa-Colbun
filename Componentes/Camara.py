@@ -1,5 +1,5 @@
 """
-Camara.py — motor de detección de aves (sin interfaz).
+Camara.py — SERVIDOR: motor de detección de aves (sin interfaz). Lo usa Detector.py.
 
 El motor arranca solo junto con la aplicación y trabaja todo el día:
   * Si la cámara IP está conectada, analiza su video.
@@ -27,7 +27,7 @@ try:
 except ImportError:
     YOLO = None
 
-from Negocio.Historial import CLASES_AVE, guardar_captura, registrar_avistamiento
+from Negocio.Registro import CLASES_AVE, foto_a_bytes, guardar_captura, registrar_avistamiento
 
 # Carpeta raíz del proyecto (aquí debe estar best.pt).
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -93,17 +93,24 @@ class FuenteCamara:
             if not stop_event.is_set():
                 stop_event.wait(self.intervalo_reconexion)
         print("[INFO] Hilo de cámara IP finalizado")
-
     # VERIFICAR QUE MEDIO AUDIOVISUAL SE USARA (CÁMARA O VIDEO DE RESPALDO)
     def iterar_frames(self, stop_event):
         # Abrimos el video de respaldo y lo dejamos en una variable
         fallback = cv2.VideoCapture(self.video_respaldo)
-        # Comprobamos que funcione
+        # Si no está, se sigue igual: se usa solo la cámara IP y, si tampoco responde,
+        # se informa "error" (Detector.py reinicia el motor y vuelve a intentar).
+        fps_respaldo = 30.0
         if not fallback.isOpened():
             fallback.release()
-            raise RuntimeError(
-                f"No se pudo abrir el video de respaldo: {self.video_respaldo}"
-            )
+            fallback = None
+            print(f"[AVISO] Sin video de respaldo ({self.video_respaldo}): solo cámara IP")
+        else:
+            # El video de respaldo se reproduce a su velocidad real (ni en cámara lenta
+            # cuando YOLO es lento, ni acelerado cuando es rápido).
+            fps = fallback.get(cv2.CAP_PROP_FPS)
+            if fps and 1 <= fps <= 120:
+                fps_respaldo = fps
+        pausa_respaldo = 1.0 / fps_respaldo
         # Creamos un hilo que correra leer_camara_ip
         hilo_camara = threading.Thread(
             target=self._leer_camara_ip,
@@ -111,6 +118,9 @@ class FuenteCamara:
             daemon=True
         )
         hilo_camara.start()
+        ultimo_ok = time.monotonic()        # última vez que hubo imagen de la cámara
+        ultimo_entregado = 0.0              # marca de tiempo del último cuadro de cámara entregado
+        proximo_respaldo = time.monotonic() # cuándo toca el siguiente cuadro del respaldo
 
         try:
             while not stop_event.is_set():
@@ -119,13 +129,35 @@ class FuenteCamara:
                 # Obtenemos el ultimo fotograma de la cámara
                 with self._lock:
                     if self._ultimo_frame is not None:
-                        frame_camara = self._ultimo_frame.copy()
+                        frame_camara = self._ultimo_frame
                         tiempo_frame = self._ultimo_frame_tiempo
                 # ¿Podemos seguir usando la cámara? Hay frame y es reciente
-                if (frame_camara is not None and time.monotonic() - tiempo_frame <= self.antiguedad_maxima):
-                    yield frame_camara, "connected"
+                ahora = time.monotonic()
+                if frame_camara is not None and ahora - tiempo_frame <= self.antiguedad_maxima:
+                    ultimo_ok = ahora
+                    proximo_respaldo = ahora
+                    if tiempo_frame != ultimo_entregado:
+                        # Solo se entregan cuadros NUEVOS, al ritmo real de la cámara
+                        ultimo_entregado = tiempo_frame
+                        yield frame_camara.copy(), "connected"
+                    else:
+                        time.sleep(0.003)       # todavía no llega el siguiente cuadro
                     continue
-                # Sin imagen de la cámara: se lee el video preparado
+                # Sin cámara y sin video de respaldo: tras unos segundos se avisa "error"
+                if fallback is None:
+                    if time.monotonic() - ultimo_ok > 5:
+                        yield None, "error"
+                        time.sleep(0.5)
+                    else:
+                        time.sleep(0.05)
+                    continue
+                # Sin imagen de la cámara: se lee el video preparado, a su velocidad real
+                espera = proximo_respaldo - time.monotonic()
+                if espera > 0:
+                    time.sleep(espera)
+                proximo_respaldo += pausa_respaldo
+                if proximo_respaldo < time.monotonic() - 0.1:
+                    proximo_respaldo = time.monotonic()   # muy atrasado: no se "corre" para alcanzar
                 ret, frame = fallback.read()
                 # Aqui se reinicia el video cuando termina
                 if not ret:
@@ -137,13 +169,12 @@ class FuenteCamara:
                 else:
                     time.sleep(0.05)
         finally:
-            fallback.release()
-            print("[INFO] Video de respaldo liberado")
-
+            if fallback is not None:
+                fallback.release()
+                print("[INFO] Video de respaldo liberado")
 
 class MotorDeteccion:
-    def __init__(self, url, video_respaldo, umbral=0.70,
-                 duracion_votacion=5, espera_siguiente_votacion=10, min_votos=5):
+    def __init__(self, url, video_respaldo, umbral=0.70,duracion_votacion=5, espera_siguiente_votacion=10, min_votos=5):
         self.url = url
         self.video_respaldo = video_respaldo
         self.umbral = umbral
@@ -159,6 +190,8 @@ class MotorDeteccion:
         self.eventos = queue.Queue()
 
         self._lock = threading.Lock()
+        self._nuevo = threading.Condition(self._lock)   # avisa cuando llega un cuadro nuevo
+        self._n_frame = 0                               # sube con cada cuadro nuevo
         self._frame = None
         self._estado = "idle"
         self._stop = threading.Event()
@@ -205,6 +238,15 @@ class MotorDeteccion:
         """Último fotograma (BGR) y su origen: connected | fallback | error | idle."""
         with self._lock:
             return self._frame, self._estado
+
+    def esperar_frame(self, n_anterior, timeout=1.0):
+        """Espera (hasta `timeout` s) un cuadro distinto del `n_anterior`.
+        Devuelve (frame BGR, estado, número del cuadro). Lo usa la transmisión para
+        mandar cada cuadro apenas llega, sin sondear con pausas fijas."""
+        with self._lock:
+            if self._n_frame == n_anterior:
+                self._nuevo.wait(timeout)
+            return self._frame, self._estado, self._n_frame
 
     def obtener_vista(self):
         """Cuadro listo para pintar (RGB, ya escalado a `tam_vista`), su origen y un contador
@@ -267,32 +309,29 @@ class MotorDeteccion:
 
     # ---------- hilo principal ----------
     def _trabajo(self, stop):
+        """Hilo del VIDEO: publica cada cuadro apenas llega (al ritmo de la cámara o del
+        video de respaldo). YOLO corre en otro hilo, así una detección lenta ya no frena
+        ni entrecorta lo que se transmite."""
         self._cargar_modelo()
+        if self.model is not None:
+            threading.Thread(target=self._bucle_deteccion, args=(stop,), daemon=True).start()
         try:
             fuente = FuenteCamara(self.url, self.video_respaldo)
             for frame, estado in fuente.iterar_frames(stop):
-                inicio = time.monotonic()
-                if self.model is not None:
-                    try:
-                        self._detectar(frame)           # solo cuenta votos: el video no se modifica
-                    except Exception as error:
-                        print(f"[ERROR] Durante la detección: {error}")
                 if stop.is_set():
                     break
                 vista = self._preparar_vista(frame)
                 with self._lock:
                     self._frame = frame
                     self._estado = estado
+                    if frame is not None:
+                        self._n_frame += 1
                     if vista is not None:
                         self._vista = vista
                         self._n_vista += 1
-                # Máximo ~30 cuadros por segundo (y evita adelantar el video de respaldo).
-                # Si nadie mira el video, se analiza solo unas 4 veces por segundo
-                # para no ralentizar el resto de la aplicación.
-                objetivo = 0.033 if self.visible else 0.25
-                pausa = objetivo - (time.monotonic() - inicio)
-                if pausa > 0:
-                    time.sleep(pausa)
+                    elif frame is None:
+                        self._vista = None      # la ventana en vivo muestra el aviso de error
+                    self._nuevo.notify_all()
         except Exception as error:
             print(f"[ERROR] Motor de detección: {error}")
             with self._lock:
@@ -303,6 +342,30 @@ class MotorDeteccion:
                 if self._stop is stop and self._estado != "error":
                     self._frame = None
                     self._estado = "idle"
+                self._nuevo.notify_all()
+
+    def _bucle_deteccion(self, stop):
+        """Hilo de YOLO: analiza siempre el cuadro MÁS RECIENTE. Si YOLO es más lento que
+        el video, simplemente se salta cuadros (cuenta menos votos), pero el video sigue fluido.
+        Con alguien mirando analiza hasta ~30 veces por segundo; si nadie mira, unas 4."""
+        visto = 0
+        while not stop.is_set():
+            with self._lock:
+                if self._n_frame == visto:
+                    self._nuevo.wait(0.5)
+                frame, n = self._frame, self._n_frame
+            if frame is None or n == visto:
+                continue
+            visto = n
+            inicio = time.monotonic()
+            try:
+                self._detectar(frame)           # solo cuenta votos: el video no se modifica
+            except Exception as error:
+                print(f"[ERROR] Durante la detección: {error}")
+            objetivo = 0.033 if self.visible else 0.25
+            pausa = objetivo - (time.monotonic() - inicio)
+            if pausa > 0:
+                stop.wait(pausa)
 
     def _detectar(self, frame):
         """Corre YOLO sobre el cuadro y suma los votos de cada especie detectada.
@@ -374,12 +437,16 @@ class MotorDeteccion:
         self.fin_espera = ahora + self.espera_siguiente_votacion
 
     def _guardar_avistamiento(self, clase, imagen, confianza):
+        # Obtenemos la clase del ave
         id_ave = CLASES_AVE.get(clase)
+        # Verificamos si hay
         if id_ave is None:
             print(f"[AVISO] Clase no registrada: {clase}")
             return
+        # Guardamos el nombre de la captura con los datos del momento
         ruta = guardar_captura(nombre_ave=clase, frame=imagen)
-        registrar_avistamiento(nombre_ave=clase, confianza=confianza, urlimagen=ruta)
+        # La foto también va dentro de la base: así otro PC (el kiosco) la puede mostrar
+        registrar_avistamiento(nombre_ave=clase, confianza=confianza, urlimagen=ruta, foto=foto_a_bytes(imagen))
         self.eventos.put({
             "clase": clase,
             "id_ave": id_ave,

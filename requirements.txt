@@ -1,17 +1,9 @@
-psycopg[binary]
-pygame
-ttkbootstrap
-pillow
-numpy
+# SERVIDOR (Detector.py):  pip install -r requirements.txt
 opencv-python
+numpy
 ultralytics
 supervision
-kokoro
-sounddevice
+psycopg[binary]
 
-# Opcional (PC con tarjeta NVIDIA): YOLO corre en la GPU y la interfaz queda más fluida.
+# Opcional (PC con tarjeta NVIDIA): YOLO corre en la GPU.
 # pip install --force-reinstall --no-deps torch==2.14.1 torchvision==0.29.1 --index-url https://download.pytorch.org/whl/cu130
-
-# Opcional (solo en el PC donde el personal edita las aves): traducción automática sin internet.
-# Después de instalarlo, descargar los modelos una vez con:  python -m Negocio.Traductor
-argostranslate
