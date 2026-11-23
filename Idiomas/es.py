@@ -124,7 +124,7 @@ ES = {
     "dark": "Oscuro",
     "theme_note": "El alto contraste está activado, por eso el tema no tiene efecto.",
     "reset": "Restablecer valores",
-    "no_tts": "La voz no está instalada. Ejecuta: pip install pyttsx3",
+    "no_tts": "La voz no está instalada. Ejecuta: pip install kokoro sounddevice",
     "voice_hello": "Voz activada.",
     "on": "SÍ",
     "off": "NO",

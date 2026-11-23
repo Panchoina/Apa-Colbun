@@ -4,13 +4,16 @@
 # Aquí están todas las rutas y valores que se pueden ajustar sin tocar el resto
 # del código: carpetas, cámara, detección, carrusel y acceso del personal.
 # =====================================================================
+import hashlib
 import os
+import re
 
 # ---------- Carpetas del proyecto ----------
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))           # carpeta raíz del proyecto
 CARPETA_IMAGENES = os.path.join(BASE_DIR, "Style", "Image")     # fotos de referencia de las aves
 CARPETA_SONIDOS = os.path.join(BASE_DIR, "Style", "Sound")      # cantos de las aves (.mp3)
 CARPETA_FUENTES = os.path.join(BASE_DIR, "Style", "Fonts")      # Montserrat .ttf (opcional)
+CARPETA_VOZ = os.path.join(BASE_DIR, "Style", "Voz")          # voces de Kokoro TTS (.wav)
 RUTA_LOGO = os.path.join(BASE_DIR, "Style", "Brand", "logo_colbun.png")
 
 # ---------- Cámara y detección (valores iniciales) ----------
@@ -58,3 +61,15 @@ def obtener_ruta_sonido(nombre_archivo):
     else:
         ruta = os.path.join(CARPETA_SONIDOS, nombre_archivo)
     return ruta if os.path.isfile(ruta) else None
+
+
+def obtener_ruta_audio_voz(texto, idioma="es"):
+    """Ruta completa del archivo .wav pre-generado para `texto` en `idioma`.
+    Devuelve la ruta (exista o no el archivo)."""
+    if not texto:
+        return None
+    idioma_norm = "en" if str(idioma).lower().strip().startswith("en") else "es"
+    limpio = re.sub(r"[^\w\s.,!?:'’¿¡/·\-()«»\"“”]", " ", str(texto))
+    limpio = re.sub(r"\s+", " ", limpio).strip()
+    h = hashlib.sha256(f"{idioma_norm}:{limpio}".encode("utf-8")).hexdigest()[:16]
+    return os.path.join(CARPETA_VOZ, idioma_norm, f"{h}.wav")

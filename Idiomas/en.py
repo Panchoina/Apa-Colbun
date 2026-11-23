@@ -127,7 +127,7 @@ EN = {
     "dark": "Dark",
     "theme_note": "High contrast mode is on, so the theme choice has no effect.",
     "reset": "Reset to defaults",
-    "no_tts": "Voice is not installed. Run: pip install pyttsx3",
+    "no_tts": "Voice is not installed. Run: pip install kokoro sounddevice",
     "voice_hello": "Voice on.",
     "on": "ON",
     "off": "OFF",

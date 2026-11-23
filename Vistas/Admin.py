@@ -21,7 +21,8 @@ from tkinter import filedialog, messagebox
 
 import ttkbootstrap as ttk
 
-from Config import ADMIN_PASS, ADMIN_USER, CARPETA_IMAGENES, CARPETA_SONIDOS, URL_CAMARA
+from Config import (ADMIN_PASS, ADMIN_USER, CARPETA_IMAGENES, CARPETA_SONIDOS, URL_CAMARA,
+                    obtener_ruta_audio_voz)
 from Negocio import Catalogo, Textos, Traductor
 from Negocio.Aves import (AVES, ESTADO_ACTIVA, aplicar_textos, aplicar_idioma_catalogo,
                           cargar_catalogo, reemplazar_catalogo)
@@ -386,6 +387,19 @@ class VistaAdmin:
                     img = self._copiar_recurso(imagen, CARPETA_IMAGENES)
                     aud = self._copiar_recurso(audio, CARPETA_SONIDOS)
                     Textos.guardar_ave(ave["id"], textos, img, aud, activa)
+                    # Pre-generar audios de voz de la ficha si cambió el texto
+                    narrador = getattr(self, "narrador", None)
+                    if narrador and getattr(narrador, "disponible", False):
+                        for lang in ("es", "en"):
+                            t_info = textos.get(lang, {})
+                            n = t_info.get("nombre") or ave["textos"][lang].get("nombre", "")
+                            d = t_info.get("descripcion") or ave["textos"][lang].get("descripcion", "")
+                            f = t_info.get("dato") or ave["textos"][lang].get("dato", "")
+                            lbl = "Dato curioso:" if lang == "es" else "Fun fact:"
+                            texto_ficha = f"{n}. {d} {lbl} {f}".strip()
+                            ruta_v = obtener_ruta_audio_voz(texto_ficha, lang)
+                            if ruta_v and not os.path.isfile(ruta_v):
+                                narrador._cola.put((0, texto_ficha, lang, ruta_v))
                     listo((img, aud), None)
                 except Exception as error:
                     listo(None, error)
