@@ -1,0 +1,10 @@
+{
+  "url_camara": "http://192.168.1.88:8080/video",
+  "umbral": 0.7,
+  "votos": 5,
+  "base": {
+    "url_camara": "http://192.168.1.82:8080/video",
+    "umbral": 0.7,
+    "votos": 5
+  }
+}
