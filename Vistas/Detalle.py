@@ -17,7 +17,7 @@ from Config import INTERVALO_CARRUSEL_MIN, obtener_ruta_sonido
 from Componentes import Efectos
 from Componentes.Reproductor import Reproductor
 from Componentes.Widgets import Carrusel
-from Negocio import Historial
+from Negocio import Conservacion, Historial
 
 
 class VistaDetalle:
@@ -74,6 +74,15 @@ class VistaDetalle:
                 tk.Label(der, text=f"{icono}  {self.t(clave)}: {valor}", bg=p["HOVER"], fg=p["TEXT"],
                          font=self.f(10), padx=12, pady=6, wraplength=envoltura, justify="left",
                          anchor="w").pack(anchor="w", pady=2)
+        # Estado de conservación, con el color de la Lista Roja de la UICN
+        # (si el ave aún no tiene el dato, no se muestra nada)
+        cons = ave.get("conservacion", Conservacion.SIN_DATO)
+        if cons != Conservacion.SIN_DATO:
+            fondo, letra = Conservacion.colores(cons)
+            tk.Label(der, text=f"🛡  {self.t('conservation')}: {Conservacion.nombre(cons, self.lang)} ({cons})",
+                     bg=fondo, fg=letra, font=self.f(10, True), padx=12, pady=6, wraplength=envoltura,
+                     justify="left", anchor="w", highlightthickness=1,
+                     highlightbackground=p["BORDER"]).pack(anchor="w", pady=2)
         tk.Label(der, text=ave["descripcion"], bg=p["BG"], fg=p["TEXT"], font=self.f(12),
                  wraplength=envoltura, justify="left", anchor="w").pack(anchor="w", fill="x", pady=(14, 14))
 

@@ -1,0 +1,21 @@
+cat > iniciar_detector.sh <<'EOF'
+#!/usr/bin/env bash
+# Arranca Detector.py y lo vuelve a abrir si se cierra (versión Ubuntu de Iniciar_Detector.bat)
+cd "$(dirname "$0")"
+# La base está en ESTE PC: se ignoran DB_HOST y DB_NAME que hayan quedado configurados
+unset DB_HOST DB_NAME
+[ -z "$DB_PASSWORD" ] && echo "[AVISO] Falta la variable DB_PASSWORD: el detector no podrá guardar en la base."
+export OPENCV_LOG_LEVEL=ERROR
+# Usa el entorno virtual (venv o .venv) si existe
+if   [ -x "venv/bin/python" ];  then PY="venv/bin/python"
+elif [ -x ".venv/bin/python" ]; then PY=".venv/bin/python"
+else PY="python3"; fi
+while true; do
+    "$PY" -u Detector.py
+    echo
+    echo "[AVISO] El detector se cerró. Se vuelve a abrir en 10 segundos (Ctrl+C para salir)..."
+    sleep 10
+done
+EOF
+chmod +x iniciar_detector.sh
+./iniciar_detector.sh

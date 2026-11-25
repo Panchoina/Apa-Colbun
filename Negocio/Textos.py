@@ -1,13 +1,16 @@
 """
 Textos.py — textos de las aves editados por el personal (en PostgreSQL).
 
-Tabla `ave_texto`: una fila por ave y por idioma ('es', 'en'). Solo existen filas para
-las aves que el personal editó; para el resto la aplicación usa Negocio/Catalogo.py.
+Tabla `ave_texto`: los textos de cada ave, una fila por ave y por idioma ('es', 'en').
+La tabla `ave` ya no guarda nombre ni descripción: solo lo que no depende del idioma.
+Los textos originales vienen de Negocio/Catalogo.py (Insercion_de_aves.sql los carga) y
+el personal los edita desde el panel. Un campo vacío se completa con Catalogo.py.
 La columna `ave.activa` indica si el ave se muestra al visitante.
 
 Todas las funciones abren su propia conexión y están pensadas para llamarse desde un
 hilo aparte (la interfaz nunca espera a la base de datos).
 """
+from Negocio import Catalogo
 from Negocio.Database import obtener_conexion
 
 IDIOMAS = ("es", "en")
@@ -16,7 +19,7 @@ CAMPOS = ("nombre", "descripcion", "dato", "habitat", "dieta")
 _ESQUEMA = """
 CREATE TABLE IF NOT EXISTS ave_texto (
     id_ave       INTEGER     NOT NULL REFERENCES ave(id_ave) ON DELETE CASCADE,
-    idioma       VARCHAR(5)  NOT NULL,
+    id_idioma    VARCHAR(5)  NOT NULL,
     nombre       VARCHAR(120),
     descripcion  TEXT,
     dato         TEXT,
@@ -24,7 +27,7 @@ CREATE TABLE IF NOT EXISTS ave_texto (
     dieta        TEXT,
     traducido    BOOLEAN     NOT NULL DEFAULT false,
     actualizado  TIMESTAMP   NOT NULL DEFAULT now(),
-    PRIMARY KEY (id_ave, idioma)
+    PRIMARY KEY (id_ave, id_idioma)
 );
 ALTER TABLE ave ADD COLUMN IF NOT EXISTS activa BOOLEAN NOT NULL DEFAULT true;
 """
@@ -49,7 +52,7 @@ def cargar():
     textos = {}
     with obtener_conexion() as conexion:
         with conexion.cursor() as cursor:
-            cursor.execute(f"SELECT id_ave, idioma, {', '.join(CAMPOS)}, traducido FROM ave_texto")
+            cursor.execute(f"SELECT id_ave, id_idioma, {', '.join(CAMPOS)}, traducido FROM ave_texto")
             for fila in cursor.fetchall():
                 id_ave, idioma, *valores, traducido = fila
                 datos = {c: v for c, v in zip(CAMPOS, valores) if v}
@@ -58,10 +61,11 @@ def cargar():
     return textos
 
 
-def guardar_ave(id_ave, textos, urlimagen, urlsonido, activa):
+def guardar_ave(id_ave, textos, urlimagen, urlsonido, activa, conservacion=None):
     """Guarda todo en una sola transacción (si algo falla no queda nada a medias).
 
-    textos: {idioma: {campo: texto, "traducido": bool}}. Lanza una excepción si falla.
+    textos: {idioma: {campo: texto, "traducido": bool}}.
+    conservacion: código UICN ('LC', 'VU'…); None = no se cambia. Lanza una excepción si falla.
     """
     asegurar_esquema()
     with obtener_conexion() as conexion:
@@ -71,27 +75,48 @@ def guardar_ave(id_ave, textos, urlimagen, urlsonido, activa):
                     continue
                 valores = [(datos.get(c) or "").strip() or None for c in CAMPOS]
                 cursor.execute(f"""
-                    INSERT INTO ave_texto (id_ave, idioma, {', '.join(CAMPOS)}, traducido, actualizado)
+                    INSERT INTO ave_texto (id_ave, id_idioma, {', '.join(CAMPOS)}, traducido, actualizado)
                     VALUES (%s, %s, {', '.join(['%s'] * len(CAMPOS))}, %s, now())
-                    ON CONFLICT (id_ave, idioma) DO UPDATE SET
+                    ON CONFLICT (id_ave, id_idioma) DO UPDATE SET
                         {', '.join(f'{c} = EXCLUDED.{c}' for c in CAMPOS)},
                         traducido = EXCLUDED.traducido, actualizado = now()
                 """, (id_ave, idioma, *valores, bool(datos.get("traducido"))))
             cursor.execute(
-                "UPDATE ave SET urlimagen = %s, urlsonido = %s, activa = %s WHERE id_ave = %s",
-                (urlimagen or None, urlsonido or None, bool(activa), id_ave))
+                "UPDATE ave SET urlimagen = %s, urlsonido = %s, activa = %s,"
+                " estadoconservacion = coalesce(%s, estadoconservacion) WHERE id_ave = %s",
+                (urlimagen or None, urlsonido or None, bool(activa), conservacion, id_ave))
             if cursor.rowcount == 0:
                 raise ValueError(f"El ave {id_ave} no existe en la tabla ave")
 
 
+def textos_originales(id_ave):
+    """Textos originales del ave (Catalogo.py): {idioma: {campo: texto}}."""
+    originales = {}
+    for idioma in IDIOMAS:
+        info = Catalogo.info(id_ave, idioma)
+        if info:
+            originales[idioma] = {"nombre": info.get("name"), "descripcion": info.get("description"),
+                                  "dato": info.get("fun_fact"), "habitat": info.get("habitat"),
+                                  "dieta": info.get("diet")}
+    return originales
+
+
 def restablecer_ave(id_ave, urlimagen, urlsonido):
-    """Vuelve el ave a lo predeterminado: borra lo editado por el personal (en los dos
-    idiomas), deja la imagen y el sonido originales y la marca como activa.
+    """Vuelve el ave a lo predeterminado: escribe de nuevo sus textos originales (en los
+    dos idiomas), deja la imagen y el sonido originales y la marca como activa.
+    No borra las filas de ave_texto: así el ave nunca se queda sin nombre en la base.
     Todo en una sola transacción. Lanza una excepción si falla."""
     asegurar_esquema()
     with obtener_conexion() as conexion:
         with conexion.cursor() as cursor:
-            cursor.execute("DELETE FROM ave_texto WHERE id_ave = %s", (id_ave,))
+            for idioma, datos in textos_originales(id_ave).items():
+                cursor.execute(f"""
+                    INSERT INTO ave_texto (id_ave, id_idioma, {', '.join(CAMPOS)}, traducido, actualizado)
+                    VALUES (%s, %s, {', '.join(['%s'] * len(CAMPOS))}, false, now())
+                    ON CONFLICT (id_ave, id_idioma) DO UPDATE SET
+                        {', '.join(f'{c} = EXCLUDED.{c}' for c in CAMPOS)},
+                        traducido = false, actualizado = now()
+                """, (id_ave, idioma, *[datos.get(c) for c in CAMPOS]))
             cursor.execute(
                 "UPDATE ave SET urlimagen = %s, urlsonido = %s, activa = true WHERE id_ave = %s",
                 (urlimagen or None, urlsonido or None, id_ave))
@@ -108,7 +133,8 @@ def firma():
             cursor.execute("""
                 SELECT (SELECT max(actualizado) FROM ave_texto)::text,
                        (SELECT string_agg(id_ave || ':' || activa || ':' || coalesce(urlimagen, '')
-                                          || ':' || coalesce(urlsonido, ''), ',' ORDER BY id_ave)
+                                          || ':' || coalesce(urlsonido, '')
+                                          || ':' || coalesce(estadoconservacion, ''), ',' ORDER BY id_ave)
                         FROM ave)
             """)
             return cursor.fetchone()

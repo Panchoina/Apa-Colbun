@@ -4,11 +4,11 @@
 #   BarraDesplazamiento  barra de scroll liviana (reemplaza a ttk.Scrollbar, que era lenta)
 #   Desplazable          contenedor con scroll vertical suave
 #   GrillaResponsive     grilla de tarjetas que cambia de columnas según el ancho
-#   Carrusel             fotos con flechas, puntos y avance automático
+#   Carrusel             fotos con flechas, puntos, avance automático y desvanecimiento
 # =====================================================================
 import tkinter as tk
 
-from PIL import ImageTk
+from PIL import Image, ImageTk
 
 from Componentes import Efectos
 
@@ -174,11 +174,18 @@ class GrillaResponsive:
 
 
 class Carrusel:
-    """Carrusel de fotos con flechas, puntos y avance automático."""
+    """Carrusel de fotos con flechas, puntos y avance automático. Al pasar de una foto a
+    otra, la nueva aparece con un desvanecimiento (fundido cruzado)."""
+
+    DURACION_FUNDIDO_MS = 450    # cuánto dura el desvanecimiento
+    PASOS_FUNDIDO = 15           # cuadros del desvanecimiento (~30 ms cada uno)
 
     def __init__(self, app, parent, items, ancho, alto):
         self.app, self.items, self.i = app, items, 0
         self.ancho, self.alto, self.job = ancho, alto, None
+        self._tk = None              # una sola imagen de Tk: en cada paso se "pinta" encima
+        self._mostrada = None        # imagen de PIL que se ve ahora (sirve de punto de partida)
+        self._job_fundido = None
         p = app.p
         self.marco = tk.Frame(parent, bg=p["SURFACE"], highlightthickness=1,
                               highlightbackground=p["BORDER"])
@@ -202,15 +209,18 @@ class Carrusel:
         if len(items) > 1:
             self.job = app.app.after(5000, self._auto)
 
-    def mostrar(self):
+    def mostrar(self, fundido=False):
         p = self.app.p
         item = self.items[self.i]
-        foto = self.app.foto(item["ruta"], self.ancho, self.alto)
-        if foto:
-            self.lbl.configure(image=foto, text="")
-            self.lbl.image = foto
-        else:
+        nueva = self.app.imagen_ajustada(item["ruta"], self.ancho, self.alto)
+        self._cancelar_fundido()
+        if nueva is None:                            # sin foto: ícono en su lugar
             self.lbl.configure(image="", text="🖼")
+            self._tk = self._mostrada = None
+        elif fundido and self._mostrada is not None and self._tk is not None:
+            self._fundir(self._mostrada, nueva, 1)   # desde lo que se ve ahora hacia la nueva
+        else:
+            self._poner(nueva)
         self.leyenda.configure(text=item["leyenda"])
         if not self.puntos.winfo_children():          # los puntos se crean una sola vez
             for _ in self.items:
@@ -219,11 +229,50 @@ class Carrusel:
         for k, punto in enumerate(self.puntos.winfo_children()):
             punto.configure(fg=p["ACCENT"] if k == self.i else p["BORDER"])
 
+    def _poner(self, imagen):
+        """Muestra `imagen` (PIL) de una vez, reutilizando la misma imagen de Tk."""
+        if self._tk is None or (self._tk.width(), self._tk.height()) != imagen.size:
+            self._tk = ImageTk.PhotoImage(imagen)
+            self.lbl.configure(image=self._tk, text="")
+            self.lbl.image = self._tk
+        else:
+            self._tk.paste(imagen)
+        self._mostrada = imagen
+
+    def _fundir(self, desde, hasta, paso):
+        """Un paso del desvanecimiento: mezcla las dos fotos y programa el siguiente."""
+        self._job_fundido = None
+        try:
+            if not self.lbl.winfo_exists():
+                return
+            t = paso / self.PASOS_FUNDIDO
+            t = t * t * (3 - 2 * t)                  # empieza y termina suave
+            if paso >= self.PASOS_FUNDIDO:
+                self._poner(hasta)
+                return
+            self._poner(Image.blend(desde, hasta, t))
+            self._job_fundido = self.app.app.after(
+                self.DURACION_FUNDIDO_MS // self.PASOS_FUNDIDO,
+                lambda: self._fundir(desde, hasta, paso + 1))
+        except (tk.TclError, ValueError):
+            try:                                     # si algo falla, se muestra la foto nueva sin animar
+                self._poner(hasta)
+            except tk.TclError:
+                pass                                 # la pantalla ya se cerró
+
+    def _cancelar_fundido(self):
+        if self._job_fundido:
+            try:
+                self.app.app.after_cancel(self._job_fundido)
+            except Exception:
+                pass
+            self._job_fundido = None
+
     def mover(self, delta, manual=False):
         self.i = (self.i + delta) % len(self.items)
-        self.mostrar()
+        self.mostrar(fundido=True)
         if manual:                       # si el visitante toma el control, espera más antes de avanzar
-            self.detener()
+            self._cancelar_auto()        # (solo el avance automático: el fundido sigue)
             self.job = self.app.app.after(8000, self._auto)
 
     def _auto(self):
@@ -235,6 +284,11 @@ class Carrusel:
             pass
 
     def detener(self):
+        """Al salir de la pantalla: frena el avance automático y el fundido."""
+        self._cancelar_fundido()
+        self._cancelar_auto()
+
+    def _cancelar_auto(self):
         if self.job:
             try:
                 self.app.app.after_cancel(self.job)

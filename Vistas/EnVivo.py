@@ -12,7 +12,7 @@
 # =====================================================================
 import tkinter as tk
 
-from PIL import Image, ImageOps, ImageTk
+from PIL import Image, ImageDraw, ImageOps, ImageTk
 
 from Config import ALTO_CAMARA, ANCHO_CAMARA
 
@@ -23,7 +23,34 @@ except ImportError:
 
 # Colores de la "píldora" que indica el origen del video
 COLOR_EN_VIVO = ("#20A464", "#FFFFFF")      # verde: cámara IP conectada
-COLOR_GRABADO = ("#F6AA16", "#2B2F33")      # ámbar: video de respaldo
+COLOR_GRABADO = ("#F6AA16", "#2B2F33")      # ámbar: video grabado del servidor (falta la cámara)
+COLOR_SIN_SERVIDOR = ("#D64545", "#FFFFFF") # rojo: video grabado de este PC (falta el servidor)
+COLOR_TACHADO = "#D21F1F"                   # raya roja sobre el ícono de la cámara
+
+
+def icono_tachado(tipo, tam, color, fondo, raya):
+    """Ícono de una cámara o un PC, tachado con una raya (dibujado a 4x y achicado
+    para que los bordes queden suaves). `tipo`: "camara" | "pc"."""
+    k = 4
+    lado = tam * k
+    im = Image.new("RGBA", (lado, lado), (0, 0, 0, 0))
+    d = ImageDraw.Draw(im)
+    u = lado / 32                                   # se dibuja en una grilla de 32 x 32
+
+    def r(x1, y1, x2, y2):
+        return [x1 * u, y1 * u, x2 * u, y2 * u]
+
+    if tipo == "camara":                            # filmadora: cuerpo + lente
+        d.rounded_rectangle(r(2, 9, 21, 24), radius=3 * u, fill=color)
+        d.polygon([(22 * u, 16.5 * u), (30 * u, 10 * u), (30 * u, 23 * u)], fill=color)
+    else:                                           # PC: pantalla + pie
+        d.rounded_rectangle(r(3, 5, 29, 21), radius=2 * u, outline=color, width=int(3 * u))
+        d.rectangle(r(14, 21, 18, 26), fill=color)
+        d.rounded_rectangle(r(9, 25.5, 23, 28.5), radius=1.5 * u, fill=color)
+    # Raya: primero un borde del color de fondo (separa la raya del dibujo) y encima la raya
+    d.line(r(4, 3, 28, 29), fill=fondo, width=int(7 * u))
+    d.line(r(4, 3, 28, 29), fill=raya, width=int(3.2 * u))
+    return im.resize((tam, tam), Image.LANCZOS)
 REFRESCO_VIDEO_MS = 30                      # cada cuánto se revisa si hay un cuadro nuevo
 TARJETA_VISIBLE_MS = 8000                   # cuánto dura la tarjeta de "nuevo avistamiento"
 
@@ -110,10 +137,12 @@ class VistaEnVivo:
         self.lbl_video.pack(fill="both", expand=True)
         self._foto_video, self._n_video = None, -1   # se repinta desde cero
 
-        # "Píldora" arriba a la izquierda: EN VIVO o video grabado
+        # "Píldora" arriba a la izquierda: EN VIVO o video grabado (y por qué)
         self.pill_cam = tk.Label(marco, text="", bg=COLOR_EN_VIVO[0], fg=COLOR_EN_VIVO[1],
-                                 font=self.f(10, True), padx=12, pady=6)
+                                 font=self.f(10, True), padx=12, pady=6, compound="left")
         self.pill_cam.place(x=16, y=16)
+        self._pill_estado = None                     # solo se redibuja cuando cambia
+        self._iconos_pill = {}
 
         # ---------- Tarjeta de "nuevo avistamiento" (abajo a la derecha, se oculta sola) ----------
         t = self.tarjeta_cam = tk.Frame(marco, bg=p["SURFACE"], highlightthickness=2,
@@ -170,25 +199,53 @@ class VistaEnVivo:
                     self.lbl_video.image = foto
             elif rgb is None and estado == "error":
                 self.lbl_video.configure(image="", text=self.t("live_error"))
-            # Píldora según el origen del video
-            if estado == "connected":
-                self.pill_cam.configure(text=self.t("live_on"), bg=COLOR_EN_VIVO[0], fg=COLOR_EN_VIVO[1])
-                self.pill_cam.place(x=16, y=16)
-            elif estado == "fallback":
-                self.pill_cam.configure(text=self.t("live_rec"), bg=COLOR_GRABADO[0], fg=COLOR_GRABADO[1])
-                self.pill_cam.place(x=16, y=16)
-            else:
-                self.pill_cam.place_forget()
+                self._foto_video = None              # al volver el video se vuelve a poner la imagen
+            self._actualizar_pill(estado)
             self._job_cam = self.app.after(REFRESCO_VIDEO_MS, self._pintar_camara)
         except tk.TclError:
             pass                                    # la ventana se cerró mientras tanto
+
+    def _actualizar_pill(self, estado):
+        """Píldora según el origen del video:
+            connected  verde   EN VIVO
+            fallback   ámbar   cámara tachada: el servidor muestra su video grabado
+            local      rojo    PC tachado: sin servidor, video grabado de este PC
+            error      rojo    PC tachado: sin servidor y sin video local"""
+        if estado == self._pill_estado:
+            return
+        self._pill_estado = estado
+        if estado == "connected":
+            self.pill_cam.configure(text=self.t("live_on"), image="",
+                                    bg=COLOR_EN_VIVO[0], fg=COLOR_EN_VIVO[1])
+        elif estado == "fallback":
+            self.pill_cam.configure(text="  " + self.t("live_rec_cam"),
+                                    image=self._icono_pill("camara", COLOR_GRABADO, COLOR_TACHADO),
+                                    bg=COLOR_GRABADO[0], fg=COLOR_GRABADO[1])
+        elif estado in ("local", "error"):
+            texto = self.t("live_rec_local" if estado == "local" else "live_no_server")
+            self.pill_cam.configure(text="  " + texto,
+                                    image=self._icono_pill("pc", COLOR_SIN_SERVIDOR, COLOR_SIN_SERVIDOR[1]),
+                                    bg=COLOR_SIN_SERVIDOR[0], fg=COLOR_SIN_SERVIDOR[1])
+        else:
+            self.pill_cam.place_forget()
+            return
+        self.pill_cam.place(x=16, y=16)
+
+    def _icono_pill(self, tipo, colores, raya):
+        """Ícono de la píldora, del tamaño del texto (se guarda para no redibujarlo)."""
+        tam = max(16, int(21 * self.escala))
+        clave = (tipo, tam, colores, raya)
+        if clave not in self._iconos_pill:
+            fondo, figura = colores
+            self._iconos_pill[clave] = ImageTk.PhotoImage(icono_tachado(tipo, tam, figura, fondo, raya))
+        return self._iconos_pill[clave]
 
     # =================================================================
     # Nuevo avistamiento
     # =================================================================
     def _nuevo_avistamiento(self, ev):
         """Tarjeta no invasiva abajo a la derecha cuando el motor confirma un ave.
-        `ev` viene de motor.eventos (ver Componentes/Camara.py). Si la ventana está
+        `ev` viene de motor.eventos (los deja Componentes/Receptor.py). Si la ventana está
         cerrada no se muestra nada: el avistamiento igual quedó guardado y aparece
         en "Aves de hoy"."""
         if not self.camara_abierta() or self.tarjeta_cam is None:

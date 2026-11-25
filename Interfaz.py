@@ -3,6 +3,10 @@
 #
 # Punto de entrada de la aplicación:   python Interfaz.py
 #
+# Es el programa del PC CLIENTE (la pantalla del visitante). Aquí NO se detecta nada:
+# YOLO y best.pt están en el PC servidor (carpeta servidor/, Detector.py). Los
+# avistamientos llegan por la base de datos (Componentes/Receptor.py).
+#
 # Aquí está el "núcleo" de la clase PanelAves: crea la ventana, guarda el estado
 # (idioma, tema, vista actual…), navega entre pantallas y coordina los hilos.
 # Cada pantalla vive en su propio archivo dentro de la carpeta Vistas/ y se suma
@@ -13,7 +17,7 @@
 #   Estilo.py              colores, fuentes y temas según el Manual de Marca Colbún
 #   Idiomas/               textos de la interfaz en español e inglés
 #   Vistas/                cada pantalla (inicio, ficha, trivia, cámara, configuración, admin)
-#   Componentes/           piezas reutilizables (scroll, carrusel, reproductor, cámara, voz)
+#   Componentes/           piezas reutilizables (scroll, carrusel, reproductor, video en vivo, voz)
 #   Negocio/               datos: base de datos, catálogo de aves, historial, traducción
 # =====================================================================
 import queue
@@ -28,10 +32,11 @@ from PIL import Image
 import Estilo
 import Idiomas
 from Config import (ALTO_INICIAL, ALTO_MINIMO, ANCHO_COMPACTO, ANCHO_INICIAL, ANCHO_MINIMO,
-                    CARPETA_FUENTES, INTERVALO_REGISTRO, UMBRAL_CONFIANZA, URL_CAMARA, VIDEO_RESPALDO,
-                    obtener_ruta_sonido)
-from Componentes.Camara import MotorDeteccion           # cámara IP / video de respaldo + YOLO
+                    CARPETA_FUENTES, INTERVALO_REGISTRO, REVISION_AVISTAMIENTOS_S,
+                    UMBRAL_CONFIANZA, URL_CAMARA, VIDEO_RESPALDO, obtener_ruta_sonido)
 from Componentes.Narrador import Narrador               # voz de la aplicación (accesibilidad)
+from Componentes.Receptor import ReceptorAvistamientos  # avistamientos que detectó el servidor
+from Componentes.VideoEnVivo import MotorVideo          # video de la cámara (sin YOLO)
 from Componentes.Reproductor import precargar_duraciones
 from Componentes.Widgets import Desplazable
 from Negocio import Historial, Textos
@@ -136,9 +141,6 @@ class PanelAves(Diseno, Narracion, Pasaporte, VistaInicio, VistaDetalle, VistaTr
         self.v_contraste = tk.BooleanVar(value=self.contraste)
         self.v_narrar = tk.BooleanVar(value=self.narrar)
         self.v_subs = tk.BooleanVar(value=self.subtitulos)
-        self.v_umbral = tk.DoubleVar(value=self.umbral)
-        self.v_url = tk.StringVar(value=self.url_camara)
-        self.v_intervalo = tk.IntVar(value=self.intervalo_registro)
 
         self.root = tk.Frame(self.app)
         self.root.pack(fill="both", expand=True)
@@ -161,13 +163,19 @@ class PanelAves(Diseno, Narracion, Pasaporte, VistaInicio, VistaDetalle, VistaTr
         for evento in ("<Any-ButtonPress>", "<Motion>", "<Key>"):
             self.app.bind_all(evento, self.registrar_actividad, add="+")
 
-        # ---------- Motor de detección ----------
-        # Arranca solo y trabaja todo el día (no hay botón de iniciar/detener).
-        self.motor = MotorDeteccion(
+        # ---------- Video en vivo y avistamientos ----------
+        # La detección la hace el PC servidor (Detector.py). Aquí:
+        #   * self.motor solo muestra el video de la cámara en la ventana "en vivo"
+        #     (y únicamente mientras esa ventana está abierta);
+        #   * self.receptor revisa la base cada pocos segundos y deja cada avistamiento
+        #     nuevo en self.motor.eventos, donde lo recoge _bucle_eventos().
+        self.motor = MotorVideo(
             url=self.url_camara, video_respaldo=VIDEO_RESPALDO, umbral=self.umbral,
             espera_siguiente_votacion=self.intervalo_registro)
         Historial.precargar()
         self.motor.iniciar()
+        self.receptor = ReceptorAvistamientos(self.motor.eventos, REVISION_AVISTAMIENTOS_S)
+        self.receptor.iniciar()
 
         # ---------- Tareas periódicas ----------
         self.app.after(400, self._bucle_eventos)        # avistamientos nuevos y resultados de hilos
@@ -415,6 +423,7 @@ class PanelAves(Diseno, Narracion, Pasaporte, VistaInicio, VistaDetalle, VistaTr
     # =================================================================
     def cerrar_app(self):
         self.cerrar_camara()
+        self.receptor.detener()
         self.motor.detener()
         self.narrador.cerrar()
         self.app.destroy()

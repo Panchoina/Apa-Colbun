@@ -47,6 +47,32 @@ class Diseno:
             candidatos = [os.path.join(CARPETA_IMAGENES, ruta), os.path.join(BASE_DIR, ruta)]
         return next((c for c in candidatos if os.path.isfile(c)), None)
 
+    def imagen_ajustada(self, ruta, w, h):
+        """Igual que foto(), pero devuelve la imagen de PIL (RGB, exactamente w×h) en vez
+        de la de Tk. La usa el carrusel para mezclar dos fotos en el desvanecimiento."""
+        real = self.resolver_imagen(ruta)
+        if not real:
+            return None
+        if not hasattr(self, "_ajustadas"):
+            self._ajustadas = {}
+        clave = (real, w, h)
+        if clave not in self._ajustadas:
+            if len(self._ajustadas) > 40:
+                self._ajustadas.clear()
+            try:
+                im = self._originales.get(real)
+                if im is None:
+                    if len(self._originales) > MAX_ORIGINALES:
+                        self._originales.clear()
+                    im = Image.open(real)
+                    im.draft("RGB", (w * 2, h * 2))      # JPEG: decodifica a menor tamaño
+                    im = self._originales[real] = im.convert("RGB")
+                self._ajustadas[clave] = ImageOps.fit(im, (w, h), Image.BICUBIC)
+            except Exception as e:
+                print(f"[ERROR] No se pudo cargar la imagen '{real}': {e}")
+                self._ajustadas[clave] = None
+        return self._ajustadas[clave]
+
     def foto(self, ruta, w, h):
         """Imagen ajustada exactamente a w×h (recorta el sobrante, no deforma)."""
         real = self.resolver_imagen(ruta)

@@ -6,7 +6,7 @@
 # AVES es la lista que usa toda la interfaz; se modifica siempre "en el lugar" para
 # que las pantallas que tienen un ave abierta sigan apuntando al mismo objeto.
 # =====================================================================
-from Negocio import Catalogo, Textos
+from Negocio import Catalogo, Conservacion, Textos
 from Negocio.Database import obtener_conexion
 
 # Estado de un ave visible para el visitante (la otra opción es "inactiva")
@@ -19,9 +19,7 @@ def obtener_aves():
     consulta = """
         SELECT
             a.id_ave,
-            a.nombre,
             a.nombrecientifico,
-            a.descripcion,
             a.estadoconservacion,
             a.urlimagen,
             a.urlsonido,
@@ -30,7 +28,7 @@ def obtener_aves():
         FROM ave AS a
         LEFT JOIN familia AS f
             ON a.id_familia = f.id_familia
-        ORDER BY a.nombre;
+        ORDER BY a.id_ave;
     """
     try:
         Textos.asegurar_esquema()       # crea ave_texto / ave.activa si la base es nueva
@@ -50,21 +48,21 @@ def _textos_ave(id_ave, fila, editados):
     """Textos del ave en los dos idiomas: {"es": {...}, "en": {...}}.
 
     Para cada campo gana el primero que exista:
-      1) lo editado por el personal (tabla ave_texto)  2) Catalogo.py  3) la tabla ave.
+      1) la tabla ave_texto (textos del ave, editables por el personal)  2) Catalogo.py.
     Si un idioma no tiene un campo, se usa el del otro idioma (nunca queda en blanco).
+    "editado" indica si algo difiere de los textos originales (Catalogo.py).
     """
     textos = {}
     for lang in Textos.IDIOMAS:
         info = Catalogo.info(id_ave, lang) or {}
         base = {"nombre": info.get("name"), "descripcion": info.get("description"),
                 "dato": info.get("fun_fact"), "habitat": info.get("habitat"), "dieta": info.get("diet")}
-        if lang == "es":       # la tabla ave está en español
-            base["nombre"] = base["nombre"] or fila.get("nombre")
-            base["descripcion"] = base["descripcion"] or fila.get("descripcion")
         propio = editados.get(lang, {})
         textos[lang] = {c: propio.get(c) or base.get(c) or "" for c in Textos.CAMPOS}
         textos[lang]["traducido"] = propio.get("traducido", False)
-        textos[lang]["editado"] = bool(propio)
+        # Todas las aves tienen filas en ave_texto: "editado" es que el personal cambió algo
+        textos[lang]["editado"] = any(
+            (propio.get(c) or "") != (base.get(c) or "") for c in Textos.CAMPOS if propio.get(c))
     # Campos vacíos en un idioma: se completan con el otro
     for lang, otro in (("es", "en"), ("en", "es")):
         for c in Textos.CAMPOS:
@@ -101,6 +99,7 @@ def cargar_catalogo(lang="es"):
             "textos": _textos_ave(id_ave, fila, editados.get(id_ave, {})),
             "cientifico": fila.get("nombrecientifico") or info.get("scientific") or "",
             "estado": ESTADO_ACTIVA if fila.get("activa", True) else "inactiva",
+            "conservacion": Conservacion.normalizar(fila.get("estadoconservacion")),   # 'LC', 'VU'…
             "imagen": fila.get("urlimagen") or info.get("image") or "",
             "audio": fila.get("urlsonido") or info.get("sound") or "",
         }

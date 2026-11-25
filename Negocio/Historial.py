@@ -1,11 +1,15 @@
 # =====================================================================
-# Negocio/Historial.py — avistamientos: guardar y consultar.
+# Negocio/Historial.py — CLIENTE: consultar los avistamientos.
 #
-# Contiene, por secciones:
-#   Guardar         foto en Capturas/<especie>/ y registro en PostgreSQL (tablas tiempo + historial)
+# Los avistamientos los guarda el PC servidor (servidor/Negocio/Registro.py); aquí
+# solo se leen desde la base. Contiene, por secciones:
 #   Consultas       último avistamiento e historial completo
 #   Aves de hoy     avistamientos del día (base de datos en un hilo + fotos de la carpeta)
 #   Resúmenes       una foto por intervalo, conteo por especie y hora con más actividad
+#   Nuevos          avistamientos que llegaron desde la última revisión (Receptor.py)
+#
+# La foto de cada avistamiento viene DENTRO de la base (columna historial.foto):
+# este PC guarda una copia en su Capturas/, en la misma ruta relativa que en el servidor.
 # =====================================================================
 import os
 import re
@@ -13,12 +17,11 @@ import threading
 import time
 from datetime import datetime
 
-import cv2
-
 from Negocio.Database import obtener_conexion
 
 # Equivalencia entre las clases del modelo YOLO (best.pt) y el id_ave de PostgreSQL.
 # Los nombres deben ser idénticos a los del modelo (incluidas mayúsculas y faltas).
+# OJO: también está en servidor/Negocio/Registro.py; si se agrega una especie, va en los dos.
 CLASES_AVE = {
     "Tagua comun": 1,
     "Cisne de cuello negro": 2,
@@ -36,8 +39,8 @@ BASE_DIR = os.path.dirname(
 
 CARPETA_CAPTURAS = os.path.join(BASE_DIR, "Capturas")
 
-# Avistamientos que no se pudieron guardar en PostgreSQL (por ejemplo, si la base
-# de datos está caída). Así el visitante igual los ve en "Aves de hoy".
+# (Antes guardaba los avistamientos que no se pudieron registrar en la base. Ahora
+# registrar es tarea del servidor, así que en el cliente siempre queda vacía.)
 _RESPALDO = []
 # Cache de la consulta del día, para no golpear la base en cada pantalla.
 _CACHE_SEGUNDOS = 10
@@ -59,97 +62,53 @@ def _invalidar_cache():
 
 
 # ---------------------------------------------------------------------------
-# Guardar un avistamiento
+# Foto dentro de la base de datos
 # ---------------------------------------------------------------------------
-# Guarda la foto de la captura cuando se confirma un ave y devuelve su ruta relativa
-def guardar_captura(nombre_ave, frame):
+_COLUMNA_FOTO = {"lista": False}
+
+
+def asegurar_columna_foto(cursor):
+    """Agrega la columna historial.foto si todavía no existe (solo agrega, no borra nada).
+    Para deshacerlo:  ALTER TABLE historial DROP COLUMN foto;"""
+    if not _COLUMNA_FOTO["lista"]:
+        cursor.execute("ALTER TABLE historial ADD COLUMN IF NOT EXISTS foto BYTEA")
+        _COLUMNA_FOTO["lista"] = True
+
+
+def ruta_captura(id_ave, urlimagen):
+    """Ruta relativa de la foto de un avistamiento: Capturas/<especie>/<archivo>.
+
+    En historial.urlimagen se guarda solo el NOMBRE del archivo (igual que en
+    ave.urlimagen): la carpeta se deduce del ave y se arma con el separador de ESTE
+    sistema (\\ en Windows, / en Linux). Si viene una ruta completa de un registro
+    antiguo (Capturas\\Huala\\x.jpg o Capturas/Huala/x.jpg), se usa solo el archivo."""
+    if not urlimagen:
+        return None
+    archivo = re.split(r"[\\/]", str(urlimagen))[-1]
+    clase = _CLASE_POR_ID.get(id_ave)
+    return os.path.join("Capturas", clase, archivo) if clase else os.path.join("Capturas", archivo)
+
+
+def _ruta_local(urlimagen):
+    """Ruta absoluta en ESTE PC para una ruta relativa (Capturas/<especie>/<archivo>)."""
+    relativa = str(urlimagen).replace("\\", os.sep).replace("/", os.sep)
+    return os.path.join(BASE_DIR, relativa)
+
+
+def _guardar_copia_local(urlimagen, foto):
+    """Escribe en Capturas/ la foto recibida desde la base (si aún no está en este PC).
+    Así el resto de la app la encuentra en la misma ruta que en el PC que la tomó."""
+    if not urlimagen or not foto:
+        return
+    ruta = _ruta_local(urlimagen)
+    if os.path.isfile(ruta):
+        return
     try:
-        # Crear carpeta de la especie.
-        carpeta_ave = os.path.join(CARPETA_CAPTURAS, nombre_ave)
-        os.makedirs(carpeta_ave, exist_ok=True)
-        # Generar nombre único para la fotografía.
-        fecha = datetime.now()
-        nombre_archivo = (f"{nombre_ave}_"f"{fecha.strftime('%Y%m%d_%H%M%S_%f')}.jpg")
-        ruta_completa = os.path.join(carpeta_ave, nombre_archivo)
-        # Guardar fotografía.
-        resultado = cv2.imwrite(ruta_completa, frame)
-        # Si es que no hay resultado
-        if not resultado:
-            print("[ERROR] No se pudo guardar la captura.")
-            return None
-        # Ruta relativa al proyecto.
-        ruta_relativa = os.path.relpath(ruta_completa, BASE_DIR)
-        print(f"[OK] Captura guardada: {ruta_relativa}")
-        return ruta_relativa
-    except Exception as error:
-        print(f"[ERROR] Al guardar captura: {error}")
-        return None
-
-
-# Registra el avistamiento en la base de datos (tablas tiempo + historial)
-def registrar_avistamiento(nombre_ave, confianza, urlimagen=None):
-    # Obtener el ID correspondiente a la clase YOLO.
-    id_ave = CLASES_AVE.get(nombre_ave)
-    # Si la variable id_ave no hay nada
-    if id_ave is None:
-        print(f"[AVISO] Clase no registrada: {nombre_ave}")
-        return None
-    try:
-        # Convertimos la confianza en un porcentaje
-        confianza = float(confianza) * 100
-
-        if not 0 <= confianza <= 100:
-            raise ValueError("Confianza fuera de rango.")
-        with obtener_conexion() as conexion:
-            with conexion.cursor() as cursor:
-                fecha = datetime.now()
-                # Registrar fecha y hora.
-                cursor.execute("""
-                    INSERT INTO tiempo
-                        (anio, mes, dia, hora, minuto, segundo)
-                    VALUES (%s, %s, %s, %s, %s, %s)
-                    RETURNING id_tiempo
-                """, (
-                    fecha.year,
-                    fecha.month,
-                    fecha.day,
-                    fecha.hour,
-                    fecha.minute,
-                    fecha.second
-                ))
-                id_fecha = cursor.fetchone()[0]
-                # Registrar avistamiento.
-                cursor.execute("""
-                    INSERT INTO historial
-                        (id_ave, id_fecha, confianza, urlimagen)
-                    VALUES (%s, %s, %s, %s)
-                    RETURNING id_historial
-                """, (
-                    id_ave,
-                    id_fecha,
-                    round(confianza, 2),
-                    urlimagen
-                ))
-                id_historial = cursor.fetchone()[0]
-
-        print(
-            f"[OK] Avistamiento guardado: "
-            f"{nombre_ave} | {confianza:.2f}%"
-        )
-        _invalidar_cache()
-        return id_historial
-
-    except Exception as error:
-        print(f"[ERROR] No se pudo guardar el avistamiento: {error}")
-        # Lo dejamos en memoria para que igual aparezca en el historial del día.
-        _RESPALDO.append({
-            "id_ave": id_ave,
-            "cientifico": None,
-            "urlimagen": urlimagen,
-            "momento": datetime.now(),
-        })
-        _invalidar_cache()
-        return None
+        os.makedirs(os.path.dirname(ruta), exist_ok=True)
+        with open(ruta, "wb") as archivo:
+            archivo.write(bytes(foto))
+    except OSError as error:
+        print(f"[AVISO] No se pudo guardar la copia local de la foto: {error}")
 
 
 # ---------------------------------------------------------------------------
@@ -162,9 +121,9 @@ def obtener_ultimo_avistamiento():
             with conexion.cursor() as cursor:
                 cursor.execute("""
                     SELECT
-                        a.nombre,
+                        tx.nombre,
                         a.nombrecientifico,
-                        a.descripcion,
+                        tx.descripcion,
                         a.estadoconservacion,
                         h.confianza,
                         h.urlimagen,
@@ -177,6 +136,7 @@ def obtener_ultimo_avistamiento():
                     FROM historial h
                     INNER JOIN ave a ON a.id_ave = h.id_ave
                     INNER JOIN tiempo t ON t.id_tiempo = h.id_fecha
+                    LEFT JOIN ave_texto tx ON tx.id_ave = a.id_ave AND tx.id_idioma = 'es'
                     ORDER BY h.id_historial DESC
                     LIMIT 1
                 """)
@@ -193,7 +153,7 @@ def obtener_historial():
             with conexion.cursor() as cursor:
                 cursor.execute("""
                     SELECT
-                        a.nombre,
+                        tx.nombre,
                         a.nombrecientifico,
                         h.confianza,
                         h.urlimagen,
@@ -206,6 +166,7 @@ def obtener_historial():
                     FROM historial h
                     INNER JOIN ave a ON a.id_ave = h.id_ave
                     INNER JOIN tiempo t ON t.id_tiempo = h.id_fecha
+                    LEFT JOIN ave_texto tx ON tx.id_ave = a.id_ave AND tx.id_idioma = 'es'
                     ORDER BY h.id_historial DESC
                 """)
                 return cursor.fetchall()
@@ -223,26 +184,37 @@ def obtener_historial():
 _ESTADO = {"db": [], "t": 0.0, "hilo": None, "listo": False}
 _PATRON_ARCHIVO = re.compile(r"_(\d{8})_(\d{6})_\d+\.\w+$")
 _ID_POR_CARPETA = {k.lower(): v for k, v in CLASES_AVE.items()}
+_CLASE_POR_ID = {v: k for k, v in CLASES_AVE.items()}
 
 
 def _consultar_db(hoy):
-    filas = []
+    filas, faltan = [], []
     with obtener_conexion() as conexion:
         with conexion.cursor() as cursor:
+            asegurar_columna_foto(cursor)
             cursor.execute("""
-                SELECT h.id_ave, a.nombrecientifico, h.urlimagen,
+                SELECT h.id_historial, h.id_ave, a.nombrecientifico, h.urlimagen, h.foto IS NOT NULL,
                        t.anio, t.mes, t.dia, t.hora, t.minuto, t.segundo
                 FROM historial h
                 INNER JOIN ave a ON a.id_ave = h.id_ave
                 INNER JOIN tiempo t ON t.id_tiempo = h.id_fecha
                 WHERE t.anio = %s AND t.mes = %s AND t.dia = %s
             """, (hoy.year, hoy.month, hoy.day))
-            for (id_ave, cientifico, url, anio, mes, dia,
+            for (id_hist, id_ave, cientifico, url, tiene_foto, anio, mes, dia,
                  hora, minuto, segundo) in cursor.fetchall():
+                url = ruta_captura(id_ave, url)
                 filas.append({
                     "id_ave": id_ave, "cientifico": cientifico, "urlimagen": url,
                     "momento": datetime(anio, mes, dia, hora, minuto, segundo),
                 })
+                # Foto tomada en otro PC que todavía no está en este: se descarga abajo
+                if url and tiene_foto and not os.path.isfile(_ruta_local(url)):
+                    faltan.append(id_hist)
+            if faltan:
+                cursor.execute("SELECT id_ave, urlimagen, foto FROM historial WHERE id_historial = ANY(%s)",
+                               (faltan,))
+                for id_ave, url, foto in cursor.fetchall():
+                    _guardar_copia_local(ruta_captura(id_ave, url), foto)
     return filas
 
 
@@ -364,3 +336,46 @@ def hora_pico(filas):
     for fila in filas:
         conteo[fila["momento"].hour] = conteo.get(fila["momento"].hour, 0) + 1
     return max(conteo, key=lambda h: (conteo[h], h))
+
+
+# ---------------------------------------------------------------------------
+# Nuevos: el cliente no detecta, solo se entera de lo que detectó el servidor
+# ---------------------------------------------------------------------------
+
+
+def ultimo_id_historial():
+    """Id del avistamiento más reciente (0 si no hay ninguno)."""
+    with obtener_conexion() as conexion:
+        with conexion.cursor() as cursor:
+            cursor.execute("SELECT coalesce(max(id_historial), 0) FROM historial")
+            return cursor.fetchone()[0]
+
+
+def avistamientos_nuevos(desde_id):
+    """Avistamientos con id mayor a `desde_id`, del más antiguo al más nuevo.
+    Cada uno: {id, id_ave, clase, urlimagen, foto (bytes o None), momento}.
+    De paso deja una copia de cada foto en Capturas/ de este PC."""
+    nuevos = []
+    with obtener_conexion() as conexion:
+        with conexion.cursor() as cursor:
+            asegurar_columna_foto(cursor)
+            cursor.execute("""
+                SELECT h.id_historial, h.id_ave, h.urlimagen, h.foto,
+                       t.anio, t.mes, t.dia, t.hora, t.minuto, t.segundo
+                FROM historial h
+                INNER JOIN tiempo t ON t.id_tiempo = h.id_fecha
+                WHERE h.id_historial > %s
+                ORDER BY h.id_historial
+                LIMIT 20
+            """, (desde_id,))
+            for (id_hist, id_ave, url, foto, anio, mes, dia, hora, minuto, segundo) in cursor.fetchall():
+                url = ruta_captura(id_ave, url)
+                _guardar_copia_local(url, foto)
+                nuevos.append({
+                    "id": id_hist, "id_ave": id_ave, "clase": _CLASE_POR_ID.get(id_ave, str(id_ave)),
+                    "urlimagen": url, "foto": bytes(foto) if foto else None,
+                    "momento": datetime(anio, mes, dia, hora, minuto, segundo),
+                })
+    if nuevos:
+        _invalidar_cache()                          # "Aves de hoy" se actualiza sola
+    return nuevos
