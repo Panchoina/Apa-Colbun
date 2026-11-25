@@ -1,30 +1,42 @@
 # =====================================================================
 # Config.py — configuración general de la aplicación.
 #
+# Es la configuración del PC CLIENTE (la interfaz). La detección se configura en
+# servidor/Config.py, en el PC servidor.
 # Aquí están todas las rutas y valores que se pueden ajustar sin tocar el resto
-# del código: carpetas, cámara, detección, carrusel y acceso del personal.
+# del código: carpetas, cámara en vivo, carrusel y acceso del personal.
 # =====================================================================
 import hashlib
 import os
 import re
 
+from Negocio import Ajustes
+
 # ---------- Carpetas del proyecto ----------
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))           # carpeta raíz del proyecto
 CARPETA_IMAGENES = os.path.join(BASE_DIR, "Style", "Image")     # fotos de referencia de las aves
 CARPETA_SONIDOS = os.path.join(BASE_DIR, "Style", "Sound")      # cantos de las aves (.mp3)
+CARPETA_VOZ = os.path.join(BASE_DIR, "Style", "Voz")            # voces de Kokoro TTS (.wav)
 CARPETA_FUENTES = os.path.join(BASE_DIR, "Style", "Fonts")      # Montserrat .ttf (opcional)
-CARPETA_VOZ = os.path.join(BASE_DIR, "Style", "Voz")          # voces de Kokoro TTS (.wav)
 RUTA_LOGO = os.path.join(BASE_DIR, "Style", "Brand", "logo_colbun.png")
 
-# ---------- Cámara y detección (valores iniciales) ----------
-# El personal puede cambiarlos en caliente desde el panel de administrador.
-# URL de la cámara IP. Si no responde, el sistema cambia solo al video de respaldo.
-URL_CAMARA = "http://192.168.1.82:8080/video"
-# Video que se analiza cuando la cámara IP no está conectada (no se sube a GitHub)
-VIDEO_RESPALDO = os.path.join(BASE_DIR, "Aves.mp4")
-# Confianza mínima de YOLO para contar una detección (0 a 1)
+# ---------- Avistamientos (llegan desde el PC servidor por la base de datos) ----------
+# Cada cuántos segundos la app revisa si llegaron avistamientos nuevos
+REVISION_AVISTAMIENTOS_S = 3
+
+# ---------- Cámara en vivo ----------
+# La ventana "en vivo" muestra el video que transmite el PC servidor (Detector.py): son
+# las mismas imágenes que analiza YOLO, así el video y los avistamientos coinciden.
+# La IP del servidor se cambia desde la app (Zona del personal → Conexión con el
+# servidor) y queda guardada en servidor.json (ver Negocio/Ajustes.py).
+URL_CAMARA = Ajustes.url_video()
+# Si el servidor no responde, se muestra este video local (solo para mirar: aquí no se
+# detecta nada). Si el archivo no está, se muestra un aviso de error.
+_VIDEO_LOCAL = os.path.join(BASE_DIR, "Aves.mp4")
+VIDEO_RESPALDO = _VIDEO_LOCAL if os.path.isfile(_VIDEO_LOCAL) else ""
+# Solo para mostrarlos en el panel de administrador. Los valores que usa la detección
+# están en servidor/Config.py.
 UMBRAL_CONFIANZA = 0.70
-# Segundos de pausa entre un avistamiento confirmado y la siguiente votación
 INTERVALO_REGISTRO = 10
 
 # ---------- Carrusel de la ficha del ave ----------
@@ -64,8 +76,10 @@ def obtener_ruta_sonido(nombre_archivo):
 
 
 def obtener_ruta_audio_voz(texto, idioma="es"):
-    """Ruta completa del archivo .wav pre-generado para `texto` en `idioma`.
-    Devuelve la ruta (exista o no el archivo)."""
+    """Ruta del .wav pre-generado para `texto` en `idioma` (exista o no el archivo).
+    El nombre es un resumen (hash) del texto ya limpio: si el texto cambia aunque sea una
+    letra, cambia el archivo y la voz se vuelve a generar. No cambiar esta función, o los
+    audios ya generados dejan de encontrarse."""
     if not texto:
         return None
     idioma_norm = "en" if str(idioma).lower().strip().startswith("en") else "es"

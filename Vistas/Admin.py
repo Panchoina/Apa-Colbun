@@ -4,7 +4,9 @@
 # Contiene, por secciones:
 #   Acceso       pantalla de usuario y contraseña
 #   Lista        todas las aves (activas e inactivas) para elegir cuál editar
-#   Detección    umbral de confianza, URL de la cámara y pausa entre avistamientos
+#   Servidor     IP del PC servidor (base de datos y video en vivo) y la detección que
+#                corre allá: IP de la cámara, umbral y votos (se mandan directo al
+#                servidor, que los aplica al instante; ver Negocio/ConfigDeteccion.py)
 #   Edición      textos en español e inglés, traducción automática, guardar y restablecer
 #
 # Todo lo que toca la base de datos o el traductor corre en un hilo aparte; el
@@ -13,17 +15,19 @@
 # para acceder a la ventana, los colores (self.p), los textos (self.t) y el resto.
 # =====================================================================
 import filecmp
+import json
 import os
 import shutil
 import threading
 import tkinter as tk
+import urllib.request
 from tkinter import filedialog, messagebox
 
 import ttkbootstrap as ttk
 
-from Config import (ADMIN_PASS, ADMIN_USER, CARPETA_IMAGENES, CARPETA_SONIDOS, URL_CAMARA,
-                    obtener_ruta_audio_voz)
-from Negocio import Catalogo, Textos, Traductor
+import Idiomas
+from Config import ADMIN_PASS, ADMIN_USER, CARPETA_IMAGENES, CARPETA_SONIDOS
+from Negocio import Ajustes, Catalogo, Conservacion, ConfigDeteccion, Database, Historial, Textos, Traductor
 from Negocio.Aves import (AVES, ESTADO_ACTIVA, aplicar_textos, aplicar_idioma_catalogo,
                           cargar_catalogo, reemplazar_catalogo)
 
@@ -78,52 +82,256 @@ class VistaAdmin:
                                            self.t("detection_help"))
         fila = tk.Frame(extra, bg=p["BG"])
         fila.pack(fill="x", pady=(14, 0))
-        self.boton(fila, self.t("detection"), lambda: self.ir("admin_avanzada"), "primario",
+        self.boton(fila, "⚙  " + self.t("server_and_det"), lambda: self.ir("admin_avanzada"), "primario",
                    tam=10).pack(side="left")
         self.boton(fila, self.t("exit_admin"), lambda: self.ir("config"), "suave",
                    tam=10).pack(side="left", padx=8)
 
     # =================================================================
-    # Configuración de detección
+    # Conexión con el servidor
     # =================================================================
     def vista_admin_avanzada(self):
-        """Configuración avanzada de detección: solo para el personal."""
-        caja = self.caja_config("⚙  " + self.t("detection"))
-        tk.Label(caja, text=self.t("detection_help"), bg=self.p["SURFACE"], fg=self.p["MUTED"],
+        """Solo para el personal: IP del PC servidor (base de datos y video en vivo) y,
+        más abajo, la detección que corre en el servidor (cámara, umbral y votos)."""
+        p = self.p
+        caja = self.caja_config("🖧  " + self.t("server_conn"))
+        tk.Label(caja, text=self.t("detection_help"), bg=p["SURFACE"], fg=p["MUTED"],
                  font=self.f(10)).pack(anchor="w")
+
+        self.etiqueta(caja, self.t("server_ip"))
+        self.v_ip = tk.StringVar(value=Ajustes.ip_servidor())
+        entrada = ttk.Entry(caja, textvariable=self.v_ip, width=28, font=self.f(12))
+        entrada.pack(anchor="w")
+        entrada.bind("<Return>", lambda e: self.guardar_ip_servidor())
+        tk.Label(caja, text=self.t("server_ip_help"), bg=p["SURFACE"], fg=p["MUTED"],
+                 font=self.f(10), wraplength=560, justify="left").pack(anchor="w", pady=(6, 0))
+
+        # Resultado de "Probar conexión"
+        self.lbl_prueba = tk.Label(caja, text="", bg=p["SURFACE"], fg=p["TEXT"],
+                                   font=self.f(11), justify="left")
+        self.lbl_prueba.pack(anchor="w", pady=(12, 0))
+
+        fila = tk.Frame(caja, bg=p["SURFACE"])
+        fila.pack(fill="x", pady=(16, 0))
+        self.boton(fila, self.t("server_save"), self.guardar_ip_servidor, "primario",
+                   tam=11).pack(side="right")
+        self.boton(fila, self.t("server_test"), self.probar_servidor, "suave",
+                   tam=11).pack(side="right", padx=8)
+
+        self._caja_deteccion(caja.master)
+        self.boton(caja.master, self.t("back"), lambda: self.ir("admin_aves"), "suave",
+                   tam=10).pack(anchor="w", pady=(14, 0))
+        entrada.focus_set()
+
+    # ---------- Detección (corre en el PC servidor) ----------
+    def _caja_deteccion(self, pagina):
+        p = self.p
+        caja = tk.Frame(pagina, bg=p["SURFACE"], highlightthickness=1,
+                        highlightbackground=p["BORDER"], padx=28, pady=22)
+        caja.pack(fill="x", pady=(16, 0))
+        tk.Label(caja, text="🎯  " + self.t("det_title"), bg=p["SURFACE"], fg=p["TEXT"],
+                 font=self.f(16, titulo=True)).pack(anchor="w", pady=(0, 6))
+        tk.Label(caja, text=self.t("det_help"), bg=p["SURFACE"], fg=p["MUTED"], font=self.f(10),
+                 wraplength=560, justify="left").pack(anchor="w")
+
+        # IP de la cámara (+ la dirección completa que resulta)
+        self._url_camara_actual = ""
+        self.etiqueta(caja, self.t("det_cam_ip"))
+        self.v_cam_ip = tk.StringVar()
+        e_cam = ttk.Entry(caja, textvariable=self.v_cam_ip, width=28, font=self.f(12))
+        e_cam.pack(anchor="w")
+        lbl_url = tk.Label(caja, text="", bg=p["SURFACE"], fg=p["MUTED"], font=self.f(10),
+                           wraplength=560, justify="left")
+        lbl_url.pack(anchor="w", pady=(6, 0))
+
+        def ver_url(*_):
+            url = ConfigDeteccion.url_con_ip(self._url_camara_actual, self.v_cam_ip.get())
+            lbl_url.configure(text=f"{self.t('det_cam_full')} {url}" if url else self.t("det_cam_help"))
+        self.v_cam_ip.trace_add("write", ver_url)
+
         # Umbral de confianza (deslizador de 0.30 a 0.95 con el valor a la derecha)
         self.etiqueta(caja, self.t("conf"))
-        fila = tk.Frame(caja, bg=self.p["SURFACE"])
+        self.v_umbral = tk.DoubleVar(value=0.70)
+        fila = tk.Frame(caja, bg=p["SURFACE"])
         fila.pack(fill="x")
-        lbl = tk.Label(fila, text=f"{self.v_umbral.get():.2f}", bg=self.p["SURFACE"],
-                       fg=self.p["TEXT"], font=self.f(11, True), width=5)
-        lbl.pack(side="right")
+        lbl_umbral = tk.Label(fila, text="0.70", bg=p["SURFACE"], fg=p["TEXT"],
+                              font=self.f(11, True), width=5)
+        lbl_umbral.pack(side="right")
         ttk.Scale(fila, from_=0.3, to=0.95, variable=self.v_umbral,
-                  command=lambda v: lbl.configure(text=f"{float(v):.2f}")).pack(side="left", fill="x", expand=True)
-        self.etiqueta(caja, self.t("cam_url"))
-        ttk.Entry(caja, textvariable=self.v_url).pack(fill="x")
-        self.etiqueta(caja, self.t("reg_interval"))
-        ttk.Spinbox(caja, from_=1, to=120, textvariable=self.v_intervalo, width=6).pack(anchor="w")
-        self.boton(caja, self.t("apply"), self.aplicar_avanzada, "primario",
-                   tam=11).pack(anchor="e", pady=(18, 0))
-        self.boton(caja, self.t("back"), lambda: self.ir("admin_aves"), "suave",
-                   tam=10).pack(anchor="w", pady=(0, 0))
+                  command=lambda v: lbl_umbral.configure(text=f"{float(v):.2f}")).pack(
+            side="left", fill="x", expand=True)
+        self.v_umbral.trace_add("write", lambda *_: lbl_umbral.configure(text=f"{self.v_umbral.get():.2f}"))
 
-    def aplicar_avanzada(self):
-        """Pasa los valores del formulario al motor de detección."""
-        self.umbral = round(self.v_umbral.get(), 2)
-        self.url_camara = self.v_url.get().strip() or URL_CAMARA
+        # Votos necesarios
+        self.etiqueta(caja, self.t("det_votes"))
+        self.v_votos = tk.IntVar(value=5)
+        ttk.Spinbox(caja, from_=ConfigDeteccion.VOTOS_MIN, to=ConfigDeteccion.VOTOS_MAX,
+                    textvariable=self.v_votos, width=6, font=self.f(12)).pack(anchor="w")
+        tk.Label(caja, text=self.t("det_votes_help"), bg=p["SURFACE"], fg=p["MUTED"], font=self.f(10),
+                 wraplength=560, justify="left").pack(anchor="w", pady=(6, 0))
+
+        self.lbl_det = tk.Label(caja, text="", bg=p["SURFACE"], fg=p["MUTED"], font=self.f(11),
+                                wraplength=560, justify="left")
+        self.lbl_det.pack(anchor="w", pady=(12, 0))
+        self.btn_det = self.boton(caja, self.t("det_save"), self.guardar_deteccion, "primario", tam=11)
+        self.btn_det.pack(anchor="e", pady=(16, 0))
+        self._cargar_deteccion()
+
+    def _det_mensaje(self, clave, error=False, extra=""):
+        """Mensaje bajo el formulario de detección (si la pantalla sigue abierta)."""
         try:
-            self.intervalo_registro = max(1, int(self.v_intervalo.get()))
+            if self.lbl_det.winfo_exists():
+                self.lbl_det.configure(text=self.t(clave) + extra,
+                                       fg=self.p["CTA"] if error else self.p["MUTED"])
+                return True
+        except (tk.TclError, AttributeError):
+            pass
+        return False
+
+    def _cargar_deteccion(self):
+        """Lee de la base la configuración que está usando el servidor (en segundo plano)."""
+        self._det_listo = False
+        self._det_mensaje("det_loading")
+
+        def trabajo():
+            try:
+                config, error = ConfigDeteccion.leer(), None
+            except Exception as e:
+                config, error = None, e
+
+            def mostrar():
+                if not self._det_mensaje("det_loading"):
+                    return                              # se cambió de pantalla
+                if error is not None:
+                    print(f"[AVISO] No se pudo leer la configuración de detección: {error}")
+                    self._det_mensaje("det_no_server", error=True)
+                    return
+                self._det_listo = True
+                self._url_camara_actual = config["url_camara"]
+                self.v_cam_ip.set(ConfigDeteccion.ip_de_url(config["url_camara"]))
+                self.v_umbral.set(config["umbral"])
+                self.v_votos.set(config["votos"])
+                self._det_mensaje("det_current")
+
+            self.en_interfaz(mostrar)
+
+        threading.Thread(target=trabajo, daemon=True).start()
+
+    def guardar_deteccion(self):
+        """Manda cámara, umbral y votos al servidor, que los aplica al instante."""
+        if not getattr(self, "_det_listo", False):
+            self.toast_msg("✖ " + self.t("det_no_server"), 3000)
+            self._cargar_deteccion()                    # reintenta leer, por si el servidor volvió
+            return
+        try:
+            votos = int(self.v_votos.get())
         except (tk.TclError, ValueError):
-            pass                                    # número inválido: se deja el valor anterior
-        # El motor aplica los cambios en caliente (si cambia la URL se reconecta solo).
-        self.motor.configurar(url=self.url_camara, umbral=self.umbral, espera=self.intervalo_registro)
-        self.toast_msg("✔ " + self.t("applied"), 2500)
+            self.toast_msg("✖ " + self.t("det_votes"), 3000)
+            return
+        url = ConfigDeteccion.url_con_ip(self._url_camara_actual, self.v_cam_ip.get())
+        umbral = round(self.v_umbral.get(), 2)
+        try:
+            ConfigDeteccion.validar(url, umbral, votos)
+        except ValueError as error:
+            self.toast_msg(f"✖ {error}", 3500)
+            return
+        self._det_mensaje("det_saving")
+
+        def trabajo():
+            try:
+                aplicado = ConfigDeteccion.guardar(url, umbral, votos)
+            except Exception as error:
+                print(f"[ERROR] No se pudo enviar la configuración de detección: {error}")
+                detalle = f"\n{error}"
+                self.en_interfaz(lambda: (self._det_mensaje("det_error", error=True, extra=detalle),
+                                          self.toast_msg("✖ " + self.t("det_error"), 3500)))
+                return
+            print(f"[INFO] El servidor aplicó: {aplicado}")
+
+            def mostrar():
+                self._url_camara_actual = aplicado["url_camara"]
+                self._det_mensaje("det_applied")
+                self.toast_msg("✔ " + self.t("det_applied"), 3000)
+
+            self.en_interfaz(mostrar)
+
+        threading.Thread(target=trabajo, daemon=True).start()
+
+    def probar_servidor(self):
+        """Prueba (en segundo plano) la base de datos y el video de la IP escrita,
+        sin guardarla todavía."""
+        ip = self.v_ip.get().strip()
+        if not ip:
+            self.toast_msg("✖ " + self.t("server_invalid"), 3000)
+            return
+        self.lbl_prueba.configure(text="⏳ " + self.t("server_testing"), fg=self.p["MUTED"])
+
+        def trabajo():
+            try:
+                Database.probar_conexion(host=ip)
+                base = True
+            except Exception as error:
+                print(f"[AVISO] Prueba de la base en {ip}: {error}")
+                base = False
+            try:
+                with urllib.request.urlopen(Ajustes.url_estado(ip), timeout=3) as r:
+                    video = json.loads(r.read().decode()).get("estado")
+            except Exception:
+                video = None
+
+            def mostrar():
+                try:
+                    if not self.lbl_prueba.winfo_exists():
+                        return
+                except tk.TclError:
+                    return
+                lineas = [("✔ " if base else "✖ ") + self.t("server_db_ok" if base else "server_db_fail"),
+                          ("✔ " if video else "✖ ") + self.t("server_video_ok" if video else "server_video_fail")]
+                todo_bien = base and video
+                self.lbl_prueba.configure(text="\n".join(lineas),
+                                          fg=self.p["TEXT"] if todo_bien else self.p["CTA"])
+
+            self.en_interfaz(mostrar)
+
+        threading.Thread(target=trabajo, daemon=True).start()
+
+    def guardar_ip_servidor(self):
+        """Guarda la IP y la app empieza a usarla al tiro (sin reiniciar)."""
+        try:
+            ip = Ajustes.guardar_ip(self.v_ip.get())
+        except ValueError:
+            self.toast_msg("✖ " + self.t("server_invalid"), 3000)
+            return
+        except OSError as error:
+            self.toast_msg(f"✖ {error}", 4000)
+            return
+        print(f"[INFO] Nueva IP del servidor: {ip}")
+        # Video en vivo: se reconecta solo a la nueva dirección
+        self.url_camara = Ajustes.url_video(ip)
+        self.motor.configurar(url=self.url_camara)
+        # Avistamientos y "Aves de hoy": las próximas consultas ya van al nuevo servidor
+        self.receptor.reiniciar()
+        Historial._invalidar_cache()
+        Historial.precargar()
+        self.toast_msg("✔ " + self.t("server_saved"), 3000)
+        self.probar_servidor()
+        self._cargar_deteccion()                    # la configuración del nuevo servidor
 
     # =================================================================
     # Edición de un ave
     # =================================================================
+    def _pregenerar_voz_ficha(self, textos):
+        """Deja lista en disco la lectura de la ficha ("Léemelo") con los textos recién
+        guardados, en los dos idiomas. Kokoro la genera en segundo plano y sin sonar,
+        así el visitante la escucha al instante. Si no hay Kokoro, no hace nada."""
+        narrador = getattr(self, "narrador", None)
+        if narrador is None or not hasattr(narrador, "pregenerar"):
+            return
+        for lang, t in textos.items():
+            if lang in Idiomas.TEXTOS and t.get("nombre"):
+                dato = Idiomas.TEXTOS[lang]["voz_dato"]
+                narrador.pregenerar(f"{t['nombre']}. {t.get('descripcion', '')} {dato} {t.get('dato', '')}", lang)
+
     @staticmethod
     def _copiar_recurso(ruta, carpeta):
         """Si el personal eligió un archivo de otra carpeta, lo copia a Style/Image o
@@ -197,6 +405,14 @@ class VistaAdmin:
                                  values=[self.t("active"), self.t("inactive")])
         cb_estado.pack(fill="x")
 
+        # Estado de conservación (UICN): se elige de una lista, en la base va el código
+        cons_original = ave.get("conservacion", Conservacion.SIN_DATO)
+        v_cons = tk.StringVar(value=f"{Conservacion.nombre(cons_original, self.lang)} ({cons_original})")
+        titulo(izq, "conservation")
+        cb_cons = ttk.Combobox(izq, textvariable=v_cons, state="readonly",
+                               values=Conservacion.opciones(self.lang))
+        cb_cons.pack(fill="x")
+
         def examinar(var, tipos):
             ruta = filedialog.askopenfilename(filetypes=tipos)
             if ruta:
@@ -269,7 +485,7 @@ class VistaAdmin:
 
         def leer_todo():                            # foto completa del formulario (para comparar)
             datos = {lang: {c: leer(w) for c, w in ws.items()} for lang, ws in widgets.items()}
-            datos["extra"] = (v_estado.get(), v_imagen.get().strip(), v_audio.get().strip())
+            datos["extra"] = (v_estado.get(), v_cons.get(), v_imagen.get().strip(), v_audio.get().strip())
             return datos
 
         # Se recuerda cómo estaba al abrir: sirve para saber si hay cambios sin guardar
@@ -283,6 +499,7 @@ class VistaAdmin:
                 for w in ws.values():
                     w.configure(state="normal" if si else ("disabled" if isinstance(w, tk.Text) else "readonly"))
             cb_estado.configure(state="readonly" if si else "disabled")
+            cb_cons.configure(state="readonly" if si else "disabled")
             for e, b in archivos:
                 e.configure(state="normal" if si else "readonly")
                 b.configure(state="normal" if si else "disabled")
@@ -352,8 +569,9 @@ class VistaAdmin:
             else:
                 traducido = bool(ave["textos"]["en"].get("traducido")) and not en_cambiado
             textos = {"es": dict(datos["es"], traducido=False), "en": dict(datos["en"], traducido=traducido)}
-            estado, imagen, audio = datos["extra"]
+            estado, cons_texto, imagen, audio = datos["extra"]
             activa = estado == self.t("active")
+            conservacion = Conservacion.codigo_de_opcion(cons_texto)
             editable(False)
             btn.configure(text=self.t("saving"), state="disabled")
 
@@ -371,6 +589,7 @@ class VistaAdmin:
                 for lang in Textos.IDIOMAS:
                     ave["textos"][lang].update(textos[lang], editado=True)
                 ave["estado"] = ESTADO_ACTIVA if activa else "inactiva"
+                ave["conservacion"] = conservacion
                 ave["imagen"], ave["audio"] = img, aud
                 aplicar_textos(ave, self.lang)
                 AVES.sort(key=lambda a: a["nombre"])
@@ -386,20 +605,8 @@ class VistaAdmin:
                 try:
                     img = self._copiar_recurso(imagen, CARPETA_IMAGENES)
                     aud = self._copiar_recurso(audio, CARPETA_SONIDOS)
-                    Textos.guardar_ave(ave["id"], textos, img, aud, activa)
-                    # Pre-generar audios de voz de la ficha si cambió el texto
-                    narrador = getattr(self, "narrador", None)
-                    if narrador and getattr(narrador, "disponible", False):
-                        for lang in ("es", "en"):
-                            t_info = textos.get(lang, {})
-                            n = t_info.get("nombre") or ave["textos"][lang].get("nombre", "")
-                            d = t_info.get("descripcion") or ave["textos"][lang].get("descripcion", "")
-                            f = t_info.get("dato") or ave["textos"][lang].get("dato", "")
-                            lbl = "Dato curioso:" if lang == "es" else "Fun fact:"
-                            texto_ficha = f"{n}. {d} {lbl} {f}".strip()
-                            ruta_v = obtener_ruta_audio_voz(texto_ficha, lang)
-                            if ruta_v and not os.path.isfile(ruta_v):
-                                narrador._cola.put((0, texto_ficha, lang, ruta_v))
+                    Textos.guardar_ave(ave["id"], textos, img, aud, activa, conservacion)
+                    self._pregenerar_voz_ficha(textos)
                     listo((img, aud), None)
                 except Exception as error:
                     listo(None, error)

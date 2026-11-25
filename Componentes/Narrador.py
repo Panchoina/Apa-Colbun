@@ -1,21 +1,25 @@
 # =====================================================================
-# Componentes/Narrador.py — voz de la aplicación con Kokoro TTS (accesibilidad).
+# Componentes/Narrador.py — voz de la aplicación (accesibilidad).
 #
-# Utiliza Kokoro-82M (red neuronal moderna de síntesis de voz) y sounddevice
-# con un sistema híbrido de pre-generación y caché en disco (Style/Voz/):
-#   * Español: voz femenina 'ef_dora' (pipeline 'e')
-#   * Inglés:  voz femenina 'af_heart' (pipeline 'a')
+# Voz principal: Kokoro TTS (Kokoro-82M, voz neuronal de alta calidad) con caché en disco:
+#   * Español: voz femenina 'ef_dora'   ·   Inglés: voz femenina 'af_heart'
 #
-# Arquitectura:
-#   1. Cuando un texto ya existe pre-generado en Style/Voz/<idioma>/<hash>.wav,
-#      se lee del disco y se reproduce AL INSTANTE (latencia ~1 ms, 0% CPU).
-#   2. Si un texto es nuevo o fue editado en el panel admin, se sintetiza con
-#      Kokoro TTS en un hilo secundario, se reproduce y se guarda automáticamente
-#      en disco para las siguientes ocasiones.
+# Cómo decide qué hacer con cada frase:
+#   1. Si la frase ya está pre-generada en Style/Voz/<idioma>/<hash>.wav, suena AL INSTANTE
+#      (se lee del disco; no usa procesador). Los audios se crean con pregenerar_audios.py.
+#   2. Si no está, Kokoro la sintetiza en un hilo aparte, la va reproduciendo mientras la
+#      genera y la guarda en disco: la próxima vez ya es instantánea.
+#   3. Si Kokoro no está instalado (o falla), se usa la voz de Windows (System.Speech),
+#      así la interfaz nunca se queda muda. En otros sistemas, pyttsx3.
+#
+# Cada frase nueva interrumpe a la anterior. `decir` devuelve False solo si no hay
+# ninguna voz disponible.
 # =====================================================================
+import base64
 import os
 import queue
 import re
+import subprocess
 import sys
 import threading
 import warnings
@@ -24,148 +28,129 @@ import wave
 warnings.filterwarnings("ignore", category=UserWarning)
 warnings.filterwarnings("ignore", category=FutureWarning)
 
-from Config import CARPETA_VOZ, obtener_ruta_audio_voz
+from Config import obtener_ruta_audio_voz
+
+import numpy as np
 
 try:
-    import numpy as np
     import sounddevice as sd
     AUDIO_DISPONIBLE = True
 except Exception as error:
-    print(f"[AVISO] sounddevice o numpy no disponible: {error}")
+    print(f"[AVISO] sounddevice no disponible ({error}): se usará la voz de Windows.")
     AUDIO_DISPONIBLE = False
 
 try:
     from kokoro import KPipeline
     KOKORO_DISPONIBLE = True
 except Exception as error:
-    print(f"[AVISO] Kokoro TTS no disponible: {error}")
+    print(f"[AVISO] Kokoro TTS no disponible ({error}): se usarán los audios ya generados y, si falta alguno, la voz de Windows.")
     KOKORO_DISPONIBLE = False
+
+try:
+    import pyttsx3
+except ImportError:
+    pyttsx3 = None
+
+FRECUENCIA = 24000      # Kokoro genera audio a 24 kHz
+
+
+def limpiar_texto(texto):
+    """Quita emojis y símbolos que la voz leería en voz alta. Es la misma limpieza que usa
+    Config.obtener_ruta_audio_voz, así el texto hablado y el nombre del archivo coinciden."""
+    texto = re.sub(r"[^\w\s.,!?:'’¿¡/·\-()«»\"“”]", " ", str(texto))
+    return re.sub(r"\s+", " ", texto).strip()
+
+
+def _a_numpy(audio):
+    """Tensor de PyTorch o lista -> arreglo float32 de una dimensión."""
+    if hasattr(audio, "cpu"):
+        audio = audio.cpu().numpy()
+    return np.asarray(audio, dtype=np.float32).flatten()
 
 
 def _leer_wav(ruta):
-    """Lee un archivo .wav y devuelve un array float32 normalizado."""
+    """Lee un .wav PCM de 16 bits y lo devuelve como float32 entre -1 y 1."""
     try:
         with wave.open(ruta, "rb") as wf:
-            n_frames = wf.getnframes()
-            data = wf.readframes(n_frames)
-            sampwidth = wf.getsampwidth()
-            if sampwidth == 2:      # 16 bits
-                return np.frombuffer(data, dtype=np.int16).astype(np.float32) / 32768.0
-            elif sampwidth == 4:    # 32 bits float
-                return np.frombuffer(data, dtype=np.float32)
-            else:
-                return np.frombuffer(data, dtype=np.int8).astype(np.float32) / 128.0
+            datos = wf.readframes(wf.getnframes())
+            ancho = wf.getsampwidth()
+        if ancho == 2:
+            return np.frombuffer(datos, dtype=np.int16).astype(np.float32) / 32768.0
+        if ancho == 4:
+            return np.frombuffer(datos, dtype=np.float32)
+        return (np.frombuffer(datos, dtype=np.uint8).astype(np.float32) - 128) / 128.0
     except Exception as error:
         print(f"[AVISO] No se pudo leer el archivo de voz {ruta}: {error}")
         return None
 
 
-def _guardar_wav(ruta, audio_array, sample_rate=24000):
-    """Guarda un array float32 en disco como .wav PCM de 16 bits."""
-    try:
-        os.makedirs(os.path.dirname(ruta), exist_ok=True)
-        if hasattr(audio_array, "cpu"):
-            arr = audio_array.cpu().numpy()
-        else:
-            arr = np.asarray(audio_array)
-
-        arr = arr.flatten().astype(np.float32)
-        int16_data = (np.clip(arr, -1.0, 1.0) * 32767.0).astype(np.int16)
-
-        with wave.open(ruta, "wb") as wf:
-            wf.setnchannels(1)
-            wf.setsampwidth(2)
-            wf.setframerate(sample_rate)
-            wf.writeframes(int16_data.tobytes())
-    except Exception as error:
-        print(f"[AVISO] No se pudo guardar el archivo de voz {ruta}: {error}")
+def guardar_wav(ruta, audio, frecuencia=FRECUENCIA):
+    """Guarda el audio como .wav PCM de 16 bits mono (lo usa también pregenerar_audios.py)."""
+    os.makedirs(os.path.dirname(ruta), exist_ok=True)
+    datos = (np.clip(_a_numpy(audio), -1.0, 1.0) * 32767.0).astype(np.int16)
+    temporal = ruta + ".tmp"
+    with wave.open(temporal, "wb") as wf:
+        wf.setnchannels(1)
+        wf.setsampwidth(2)
+        wf.setframerate(frecuencia)
+        wf.writeframes(datos.tobytes())
+    os.replace(temporal, ruta)      # así nunca queda un .wav a medio escribir
 
 
+# ---------------------------------------------------------------------
+# Salida de audio (sounddevice): reproduce, pausa y corta sin bloquear
+# ---------------------------------------------------------------------
 class _ReproductorAudio:
-    """Gestiona el stream de audio en tiempo real mediante un callback de sounddevice.
-    Permite pausar, reanudar y vaciar el buffer sin bloqueos ni chasquidos."""
-
-    def __init__(self, sample_rate=24000):
-        self.sample_rate = sample_rate
+    def __init__(self, frecuencia=FRECUENCIA):
         self._lock = threading.Lock()
-        self._chunks = []
+        self._trozos = []
         self._pos = 0
-        self._paused = False
+        self._pausado = False
         self._stream = None
-        self._iniciar_stream()
-
-    def _iniciar_stream(self):
         try:
-            self._stream = sd.OutputStream(
-                samplerate=self.sample_rate,
-                channels=1,
-                dtype="float32",
-                callback=self._callback
-            )
+            self._stream = sd.OutputStream(samplerate=frecuencia, channels=1, dtype="float32",
+                                           callback=self._callback)
             self._stream.start()
         except Exception as error:
-            print(f"[AVISO] No se pudo abrir la salida de audio de sounddevice: {error}")
+            print(f"[AVISO] No se pudo abrir la salida de audio: {error}")
             self._stream = None
 
-    def _callback(self, outdata, frames, time_info, status):
+    @property
+    def listo(self):
+        return self._stream is not None
+
+    def _callback(self, salida, frames, _tiempo, _estado):
         with self._lock:
-            if self._paused or not self._chunks:
-                outdata.fill(0)
-                return
-
-            filled = 0
-            while filled < frames and self._chunks:
-                cur = self._chunks[0]
-                available = len(cur) - self._pos
-                needed = frames - filled
-
-                if available <= needed:
-                    outdata[filled:filled + available, 0] = cur[self._pos:]
-                    filled += available
-                    self._chunks.pop(0)
+            lleno = 0
+            while not self._pausado and lleno < frames and self._trozos:
+                actual = self._trozos[0]
+                n = min(len(actual) - self._pos, frames - lleno)
+                salida[lleno:lleno + n, 0] = actual[self._pos:self._pos + n]
+                lleno += n
+                self._pos += n
+                if self._pos >= len(actual):
+                    self._trozos.pop(0)
                     self._pos = 0
-                else:
-                    outdata[filled:filled + needed, 0] = cur[self._pos:self._pos + needed]
-                    self._pos += needed
-                    filled += needed
+            salida[lleno:, 0] = 0
 
-            if filled < frames:
-                outdata[filled:, 0] = 0
-
-    def agregar_chunk(self, chunk):
-        """Agrega un fragmento de audio al buffer de reproducción."""
-        if chunk is None:
-            return
-        if hasattr(chunk, "cpu"):
-            arr = chunk.cpu().numpy().astype(np.float32)
-        elif isinstance(chunk, np.ndarray):
-            arr = chunk.astype(np.float32)
-        else:
-            arr = np.asarray(chunk, dtype=np.float32)
-
-        if arr.ndim > 1:
-            arr = arr.flatten()
-
-        with self._lock:
-            self._chunks.append(arr)
+    def agregar(self, audio):
+        if audio is not None:
+            with self._lock:
+                self._trozos.append(_a_numpy(audio))
 
     def pausar(self):
         with self._lock:
-            self._paused = True
+            self._pausado = True
 
     def reanudar(self):
         with self._lock:
-            self._paused = False
+            self._pausado = False
 
     def callar(self):
         with self._lock:
-            self._chunks.clear()
+            self._trozos.clear()
             self._pos = 0
-            self._paused = False
-
-    def esta_reproduciendo(self):
-        with self._lock:
-            return bool(self._chunks) and not self._paused
+            self._pausado = False
 
     def cerrar(self):
         self.callar()
@@ -178,188 +163,360 @@ class _ReproductorAudio:
             self._stream = None
 
 
-class Narrador:
-    """Controlador de narración por voz híbrido (archivos en disco + Kokoro TTS)."""
+# ---------------------------------------------------------------------
+# Voz de respaldo: la del sistema (Windows: System.Speech; otros: pyttsx3)
+# ---------------------------------------------------------------------
+_SCRIPT_PS = r"""
+Add-Type -AssemblyName System.Speech
+$s = New-Object System.Speech.Synthesis.SpeechSynthesizer
+$s.Rate = %RATE%
+$cur = ''
+[Console]::Out.WriteLine('listo'); [Console]::Out.Flush()
+while (($l = [Console]::In.ReadLine()) -ne $null) {
+  $p = $l.Split('|', 2)
+  if ($p[0] -eq 'pause') { if ($s.State -eq 'Speaking') { $s.Pause() }; continue }
+  if ($p[0] -eq 'resume') { if ($s.State -eq 'Paused') { $s.Resume() }; continue }
+  if ($s.State -eq 'Paused') { $s.Resume() }
+  $s.SpeakAsyncCancelAll()
+  if ($p[0] -eq 'stop') { continue }
+  if ($p[0] -ne $cur) {
+    $cur = $p[0]
+    $v = $s.GetInstalledVoices() | Where-Object { $_.Enabled -and $_.VoiceInfo.Culture.TwoLetterISOLanguageName -eq $p[0] } | Select-Object -First 1
+    if ($v) { $s.SelectVoice($v.VoiceInfo.Name) }
+  }
+  $t = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($p[1]))
+  [void]$s.SpeakAsync($t)
+}
+"""
 
-    REPO_ID = "hexgrad/Kokoro-82M"
-    VOCES = {
-        "es": "ef_dora",    # Español (voz femenina fluida y natural)
-        "en": "af_heart",   # Inglés (voz femenina de alta calidad)
-    }
+PALABRAS_VOZ = {
+    "en": ("english", "en_", "en-", "en us", "united states", "great britain"),
+    "es": ("spanish", "español", "es_", "es-", "sabina", "helena", "pablo", "raul", "laura"),
+}
 
-    def __init__(self, velocidad=1.0):
-        # Normalizar velocidad si viene como palabras por minuto (antiguo 165 ppm) o factor float
-        if isinstance(velocidad, (int, float)) and velocidad > 10:
-            self.velocidad = max(0.7, min(1.5, 1.0 + (velocidad - 165) / 250.0))
-        elif isinstance(velocidad, (int, float)) and 0.5 <= velocidad <= 2.0:
-            self.velocidad = float(velocidad)
-        else:
-            self.velocidad = 1.0
 
-        self.disponible = AUDIO_DISPONIBLE
+class _VozSistema:
+    """La voz que tenía antes la aplicación. Se usa solo cuando Kokoro no puede hablar."""
+
+    def __init__(self, ppm=165):
+        self.ppm = ppm                      # palabras por minuto
+        self.disponible = sys.platform == "win32" or pyttsx3 is not None
+        self._ps = None                     # proceso de PowerShell (Windows)
         self._lock = threading.Lock()
-        self._cola = queue.Queue()
-        self._gen_id = 0
-
-        self._p_es = None
-        self._p_en = None
-        self._cargando_kokoro = False
-        self._player = None
+        self._cola = queue.Queue()          # respaldo pyttsx3
+        self._motor = None
         self._hilo = None
+        self._hablando = False
+        self._voces = []
+        self._voz_actual = None
 
-        if self.disponible:
-            self._player = _ReproductorAudio(sample_rate=24000)
-            self._hilo = threading.Thread(target=self._bucle_trabajo, daemon=True)
-            self._hilo.start()
-
-    # ---------------- Inicialización perezosa (Lazy load) de Kokoro ----------------
-    def _asegurar_modelos(self):
-        """Carga Kokoro TTS solo si se necesita generar un audio nuevo no guardado."""
-        if not KOKORO_DISPONIBLE or self._p_es is not None:
-            return self._p_es is not None
-
+    # ----- Windows: PowerShell que queda abierto -----
+    def _abrir_ps(self):
+        if self._ps is not None and self._ps.poll() is None:
+            return True
+        ritmo = max(-4, min(4, round((self.ppm - 165) / 25)))   # 165 ppm ≈ Rate 0
         try:
-            print("[INFO] Cargando modelo Kokoro TTS para síntesis al vuelo...")
-            self._p_es = KPipeline(lang_code="e", repo_id=self.REPO_ID)
-            self._p_en = KPipeline(lang_code="a", repo_id=self.REPO_ID, model=self._p_es.model)
-            self._p_es.load_voice(self.VOCES["es"])
-            self._p_en.load_voice(self.VOCES["en"])
-            print("[OK] Modelos de voz Kokoro TTS listos.")
+            self._ps = subprocess.Popen(
+                ["powershell", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
+                 "-Command", _SCRIPT_PS.replace("%RATE%", str(ritmo))],
+                stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                creationflags=0x08000000)   # CREATE_NO_WINDOW
             return True
         except Exception as error:
-            print(f"[ERROR] No se pudo inicializar Kokoro TTS: {error}")
+            print(f"[AVISO] No se pudo iniciar la voz de Windows: {error}")
+            self._ps = None
             return False
 
-    # ---------------- Bucle de trabajo (hilo secundario) ----------------
-    def _bucle_trabajo(self):
+    def _enviar_ps(self, linea):
+        with self._lock:
+            if not self._abrir_ps():
+                return False
+            try:
+                self._ps.stdin.write((linea + "\n").encode("ascii"))
+                self._ps.stdin.flush()
+                return True
+            except Exception as error:
+                print(f"[AVISO] Se perdió la voz de Windows ({error}); se reiniciará.")
+                self._ps = None
+                return False
+
+    # ----- otros sistemas: pyttsx3 -----
+    def _bucle(self):
+        try:
+            motor = pyttsx3.init()
+            motor.setProperty("rate", self.ppm)
+            self._voces = motor.getProperty("voices")
+        except Exception as error:
+            print(f"[AVISO] No se pudo iniciar la voz: {error}")
+            self.disponible = False
+            return
+        self._motor = motor
         while True:
             item = self._cola.get()
             if item is None:
                 break
-
-            gen_id, texto, idioma, ruta_guardar = item
-
-            # Si el usuario ya cambió de pantalla o canceló, descartar
-            with self._lock:
-                if gen_id != self._gen_id:
-                    continue
-
+            texto, idioma = item
             try:
-                self._sintetizar_y_guardar(gen_id, texto, idioma, ruta_guardar)
+                self._poner_voz(motor, idioma)
+                self._hablando = True
+                motor.say(texto)
+                motor.runAndWait()
             except Exception as error:
-                print(f"[AVISO] Error al sintetizar voz con Kokoro: {error}")
+                print(f"[AVISO] Error de voz: {error}")
+            finally:
+                self._hablando = False
 
-    def _sintetizar_y_guardar(self, gen_id, texto, idioma, ruta_guardar):
-        if not self._asegurar_modelos():
+    def _poner_voz(self, motor, idioma):
+        if idioma == self._voz_actual:
             return
+        self._voz_actual = idioma
+        for voz in self._voces:
+            if any(k in f"{voz.id} {voz.name}".lower() for k in PALABRAS_VOZ.get(idioma, ())):
+                motor.setProperty("voice", voz.id)
+                return
 
-        pipeline = self._p_es if idioma == "es" else self._p_en
-        voz = self.VOCES.get(idioma, self.VOCES["es"])
-
-        if pipeline is None:
-            return
-
-        chunks_guardar = []
-        generator = pipeline(texto, voice=voz, speed=self.velocidad)
-        for res in generator:
-            with self._lock:
-                if gen_id != self._gen_id:
-                    # Cancelado por una nueva interacción
-                    return
-
-            if res.output is not None and res.output.audio is not None:
-                audio = res.output.audio
-                if self._player:
-                    self._player.agregar_chunk(audio)
-
-                arr = audio.cpu().numpy().astype(np.float32) if hasattr(audio, "cpu") else np.asarray(audio, dtype=np.float32)
-                chunks_guardar.append(arr.flatten())
-
-        # Guardar en disco para que las próximas veces sea instantáneo (0 ms)
-        with self._lock:
-            if gen_id == self._gen_id and chunks_guardar and ruta_guardar:
-                audio_completo = np.concatenate(chunks_guardar)
-                _guardar_wav(ruta_guardar, audio_completo)
-                print(f"[CACHE] Audio guardado en disco: {os.path.basename(ruta_guardar)}")
-
-    # ---------------- Normalización de idioma ----------------
-    @staticmethod
-    def _normalizar_idioma(idioma):
-        if not idioma:
-            return "es"
-        i = str(idioma).lower().strip()
-        if i.startswith("en"):
-            return "en"
-        return "es"
-
-    # ---------------- API Pública ----------------
-    def decir(self, texto, interrumpir=True, idioma="es"):
-        """Habla `texto`. Si existe en disco suena al instante (0 ms). Si no, lo genera."""
-        if not self.disponible or not texto:
+    # ----- API -----
+    def decir(self, texto, idioma):
+        if not self.disponible:
             return False
-
-        idioma_norm = self._normalizar_idioma(idioma)
-        texto_limpio = re.sub(r"[^\w\s.,!?:'’¿¡/·\-()«»\"“”]", " ", str(texto))
-        texto_limpio = re.sub(r"\s+", " ", texto_limpio).strip()
-        if not texto_limpio:
-            return False
-
-        ruta = obtener_ruta_audio_voz(texto_limpio, idioma_norm)
-
-        with self._lock:
-            if interrumpir:
-                self._gen_id += 1
-                if self._player:
-                    self._player.callar()
-            gen_id = self._gen_id
-
-        # 1. ¿Existe el archivo pre-generado en disco? -> Reproducción INMEDIATA (0 ms delay)
-        if ruta and os.path.isfile(ruta):
-            audio = _leer_wav(ruta)
-            if audio is not None:
-                with self._lock:
-                    if gen_id == self._gen_id and self._player:
-                        self._player.agregar_chunk(audio)
-                return True
-
-        # 2. Si no existe en disco, se sintetiza en segundo plano con Kokoro TTS
-        print(f"[VOZ/{idioma_norm}] (Generando) {texto[:70]}")
-        self._cola.put((gen_id, texto.strip(), idioma_norm, ruta))
+        if sys.platform == "win32":
+            b64 = base64.b64encode(texto.encode("utf-8")).decode("ascii")
+            return self._enviar_ps(f"{idioma}|{b64}")
+        if self._hilo is None:
+            self._hilo = threading.Thread(target=self._bucle, daemon=True)
+            self._hilo.start()
+        self.callar()
+        self._cola.put((texto, idioma))
         return True
 
     def pausar(self):
-        """Pausa la reproducción en curso inmediatamente."""
-        if self._player:
-            self._player.pausar()
-            return True
-        return False
+        if sys.platform == "win32":
+            if self._ps is not None:
+                self._enviar_ps("pause|")
+        else:
+            self.callar()                   # pyttsx3 no sabe pausar: se detiene
 
     def reanudar(self):
-        """Reanuda la reproducción desde el punto pausado."""
-        if self._player:
-            self._player.reanudar()
-            return True
-        return False
+        if sys.platform == "win32" and self._ps is not None:
+            self._enviar_ps("resume|")
 
     def callar(self):
-        """Detiene de inmediato la voz y descarta lecturas pendientes."""
-        with self._lock:
-            self._gen_id += 1
-            if self._player:
-                self._player.callar()
-        # Vaciar la cola de tareas pendientes
+        if sys.platform == "win32":
+            if self._ps is not None:
+                self._enviar_ps("stop|")
+            return
         try:
             while True:
                 self._cola.get_nowait()
         except queue.Empty:
             pass
+        if self._hablando and self._motor is not None:
+            try:
+                self._motor.stop()
+            except Exception:
+                pass
 
     def cerrar(self):
-        """Cierra el reproductor y termina el hilo de síntesis."""
+        if sys.platform == "win32":
+            if self._ps is not None:
+                try:
+                    self._ps.stdin.close()
+                    self._ps.terminate()
+                except Exception:
+                    pass
+                self._ps = None
+            return
         self.callar()
-        if self._player:
+        if self._hilo is not None:
+            self._cola.put(None)
+
+
+# ---------------------------------------------------------------------
+# Narrador: lo que usa la interfaz
+# ---------------------------------------------------------------------
+class Narrador:
+    REPO_ID = "hexgrad/Kokoro-82M"
+    VOCES = {"es": "ef_dora", "en": "af_heart"}
+    CODIGO_KOKORO = {"es": "e", "en": "a"}
+
+    def __init__(self, velocidad=1.0):
+        # Acepta un factor (0.5 a 2.0) o palabras por minuto (165 = normal)
+        if isinstance(velocidad, (int, float)) and velocidad > 10:
+            self.velocidad = max(0.7, min(1.5, 1.0 + (velocidad - 165) / 250.0))
+            ppm = velocidad
+        elif isinstance(velocidad, (int, float)) and 0.5 <= velocidad <= 2.0:
+            self.velocidad = float(velocidad)
+            ppm = round(165 * self.velocidad)
+        else:
+            self.velocidad, ppm = 1.0, 165
+
+        self._sistema = _VozSistema(ppm)
+        self._player = _ReproductorAudio() if AUDIO_DISPONIBLE else None
+        if self._player is not None and not self._player.listo:
+            self._player = None
+        self.disponible = self._player is not None or self._sistema.disponible
+
+        self._lock = threading.Lock()
+        self._gen_id = 0                    # sube cada vez que algo interrumpe la voz
+        self._cola = queue.Queue()          # frases que Kokoro debe sintetizar
+        self._pipelines = None              # Kokoro se carga recién la primera vez que hace falta
+        self._kokoro_fallo = not KOKORO_DISPONIBLE
+        self._hilo = None
+        if self._player is not None and KOKORO_DISPONIBLE:
+            self._hilo = threading.Thread(target=self._bucle_trabajo, daemon=True)
+            self._hilo.start()
+
+    @property
+    def _kokoro_usable(self):
+        return self._hilo is not None and not self._kokoro_fallo
+
+    # ---------------- Kokoro (carga perezosa) ----------------
+    def _asegurar_modelos(self):
+        if self._pipelines is not None:
+            return True
+        if self._kokoro_fallo:
+            return False
+        try:
+            print("[INFO] Cargando Kokoro TTS para generar una frase nueva…")
+            es = KPipeline(lang_code=self.CODIGO_KOKORO["es"], repo_id=self.REPO_ID)
+            en = KPipeline(lang_code=self.CODIGO_KOKORO["en"], repo_id=self.REPO_ID, model=es.model)
+            es.load_voice(self.VOCES["es"])
+            en.load_voice(self.VOCES["en"])
+            self._pipelines = {"es": es, "en": en}
+            print("[OK] Kokoro TTS listo.")
+            return True
+        except Exception as error:
+            print(f"[ERROR] No se pudo iniciar Kokoro TTS ({error}): se usará la voz de Windows.")
+            self._kokoro_fallo = True
+            return False
+
+    def _sigue_vigente(self, gen_id):
+        with self._lock:
+            return gen_id == self._gen_id
+
+    # ---------------- hilo de síntesis ----------------
+    def _bucle_trabajo(self):
+        while True:
+            item = self._cola.get()
+            if item is None:
+                break
+            gen_id, texto, idioma, ruta, reproducir = item
+            if reproducir and not self._sigue_vigente(gen_id):
+                continue                    # el visitante ya pasó a otra cosa
+            if not self._asegurar_modelos():
+                if reproducir and self._sigue_vigente(gen_id):
+                    self._sistema.decir(texto, idioma)
+                continue
+            try:
+                self._sintetizar(gen_id, texto, idioma, ruta, reproducir)
+            except Exception as error:
+                print(f"[AVISO] Kokoro no pudo generar la frase ({error})")
+                if reproducir and self._sigue_vigente(gen_id):
+                    self._sistema.decir(texto, idioma)
+
+    def _sintetizar(self, gen_id, texto, idioma, ruta, reproducir):
+        trozos = []
+        for res in self._pipelines[idioma](texto, voice=self.VOCES[idioma], speed=self.velocidad):
+            if reproducir and not self._sigue_vigente(gen_id):
+                return                      # interrumpido: no se guarda un audio incompleto
+            if res.output is None or res.output.audio is None:
+                continue
+            audio = _a_numpy(res.output.audio)
+            trozos.append(audio)
+            if reproducir:
+                with self._lock:
+                    if gen_id == self._gen_id:
+                        self._player.agregar(audio)
+        if trozos and ruta:
+            guardar_wav(ruta, np.concatenate(trozos))
+            print(f"[VOZ] Guardada en caché: {os.path.basename(ruta)}")
+
+    # ---------------- API pública ----------------
+    @staticmethod
+    def _normalizar_idioma(idioma):
+        return "en" if str(idioma or "").lower().strip().startswith("en") else "es"
+
+    def decir(self, texto, interrumpir=True, idioma="es"):
+        """Habla `texto`. Devuelve False si no hay ninguna voz disponible."""
+        if not self.disponible or not texto:
+            return False
+        idioma = self._normalizar_idioma(idioma)
+        limpio = limpiar_texto(texto)
+        if not limpio:
+            return False
+        if interrumpir:
+            self.callar()
+        with self._lock:
+            gen_id = self._gen_id
+
+        ruta = obtener_ruta_audio_voz(limpio, idioma)
+        # 1) Ya generada en disco: suena al instante
+        if self._player is not None and ruta and os.path.isfile(ruta):
+            audio = _leer_wav(ruta)
+            if audio is not None:
+                with self._lock:
+                    if gen_id == self._gen_id:
+                        self._player.agregar(audio)
+                return True
+        # 2) Frase nueva: Kokoro la genera, la reproduce y la guarda
+        if self._kokoro_usable:
+            print(f"[VOZ/{idioma}] (generando) {limpio[:70]}")
+            self._cola.put((gen_id, limpio, idioma, ruta, True))
+            return True
+        # 3) Sin Kokoro: voz de Windows
+        print(f"[VOZ/{idioma}] (voz del sistema) {limpio[:70]}")
+        return self._sistema.decir(limpio, idioma)
+
+    def pregenerar(self, texto, idioma="es"):
+        """Genera y guarda en disco el audio de `texto` SIN reproducirlo (lo usa el panel
+        del personal al editar un ave). No hace nada si ya existe o si no hay Kokoro."""
+        if not self._kokoro_usable or not texto:
+            return False
+        idioma = self._normalizar_idioma(idioma)
+        limpio = limpiar_texto(texto)
+        ruta = obtener_ruta_audio_voz(limpio, idioma)
+        if not ruta or os.path.isfile(ruta):
+            return False
+        self._cola.put((None, limpio, idioma, ruta, False))
+        return True
+
+    def pausar(self):
+        """Pausa la lectura en curso (se retoma con reanudar)."""
+        if self._player is not None:
+            self._player.pausar()
+        self._sistema.pausar()
+        return True
+
+    def reanudar(self):
+        if self._player is not None:
+            self._player.reanudar()
+        self._sistema.reanudar()
+        return True
+
+    def callar(self):
+        """Corta la voz de inmediato y descarta las frases pendientes (no las pre-generaciones)."""
+        with self._lock:
+            self._gen_id += 1
+            if self._player is not None:
+                self._player.callar()
+        pendientes = []
+        try:
+            while True:
+                item = self._cola.get_nowait()
+                if item is not None and not item[4]:
+                    pendientes.append(item)     # pre-generación del panel: se conserva
+        except queue.Empty:
+            pass
+        for item in pendientes:
+            self._cola.put(item)
+        self._sistema.callar()
+
+    def cerrar(self):
+        self.callar()
+        if self._player is not None:
             self._player.cerrar()
             self._player = None
         if self._hilo is not None:
             self._cola.put(None)
             self._hilo = None
+        self._sistema.cerrar()

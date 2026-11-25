@@ -1,369 +1,214 @@
 # =====================================================================
-# pregenerar_audios.py — Herramienta de pre-generación masiva de voces con Kokoro TTS.
+# pregenerar_audios.py — genera de una vez los audios de voz (Kokoro TTS).
 #
-# Diseñado para ejecutarse en un PC con mayor potencia (GPU NVIDIA o CPU potente)
-# para generar TODOS los audios del proyecto en español e inglés y dejarlos listos
-# en la carpeta Style/Voz/.
+# Conviene correrlo en un PC potente (con GPU NVIDIA es mucho más rápido). Deja todo
+# en Style/Voz/; después se copia esa carpeta a los PC del parque y la voz suena al
+# instante, sin usar el procesador durante la visita.
 #
-# Luego, simplemente se copia la carpeta Style/Voz/ a los computadores del parque
-# (vía pendrive, red local o git), logrando que los kioscos funcionen con:
-#   * Latencia 0 ms (reproducción instantánea al tocar la pantalla)
-#   * 0% de uso de CPU durante la visita
-#   * 100% de la calidad de voz humana de Kokoro TTS
+# Los textos salen de los mismos lugares que usa la interfaz (Idiomas/ y el catálogo de
+# aves, con las ediciones del personal si hay conexión a la base), así que los audios
+# coinciden exactamente con lo que la app va a decir.
 #
-# Uso básico:
+# Uso:
 #   python pregenerar_audios.py
+#   python pregenerar_audios.py --forzar            # vuelve a generar aunque ya existan
+#   python pregenerar_audios.py --device cuda       # fuerza la GPU NVIDIA
+#   python pregenerar_audios.py --idioma es         # solo español (o 'en')
+#   python pregenerar_audios.py --categoria trivia  # solo trivias (o 'aves', 'interfaz')
+#   python pregenerar_audios.py --limpiar           # borra los .wav que ya no se usan
 #
-# Opciones avanzadas:
-#   python pregenerar_audios.py --forzar            # Sobrescribe archivos existentes
-#   python pregenerar_audios.py --device cuda       # Fuerza el uso de GPU NVIDIA
-#   python pregenerar_audios.py --idioma es         # Solo genera español (o 'en')
-#   python pregenerar_audios.py --categoria trivia  # Genera solo trivias (o 'aves', 'interfaz')
+# Lo que NO se puede pre-generar entero: la lectura de cada pregunta de la trivia, porque
+# las opciones se mezclan al azar. Esas frases las genera Kokoro en el momento (y quedan
+# guardadas). Los veredictos y puntajes de la trivia sí se pre-generan.
 # =====================================================================
 import argparse
 import os
-import re
 import sys
 import time
-import warnings
-import wave
-import numpy as np
 
-warnings.filterwarnings("ignore", category=UserWarning)
-warnings.filterwarnings("ignore", category=FutureWarning)
-
-# Asegurar importación de módulos del proyecto
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 if BASE_DIR not in sys.path:
     sys.path.insert(0, BASE_DIR)
 
-from Config import CARPETA_VOZ, obtener_ruta_audio_voz
-from Negocio.Catalogo import AVES_ES, AVES_INFO
+import Idiomas
+from Config import CARPETA_VOZ, SELLO_MIN_ACIERTOS, obtener_ruta_audio_voz
+from Negocio import Catalogo
 
 REPO_ID = "hexgrad/Kokoro-82M"
-VOCES = {
-    "es": "ef_dora",    # Voz en español
-    "en": "af_heart"    # Voz en inglés
-}
+VOCES = {"es": "ef_dora", "en": "af_heart"}
+CODIGO_KOKORO = {"es": "e", "en": "a"}
+PREGUNTAS_POR_RONDA = 5             # igual que Vistas/Trivia.py (_sorteo)
+MAX_LETRAS_ETIQUETA = 60            # igual que Vistas/Narracion.py (textos al pasar el mouse)
 
 
-def guardar_wav(ruta, audio_array, sample_rate=24000):
-    """Guarda el audio sintetizado como archivo .wav PCM 16-bit mono."""
-    os.makedirs(os.path.dirname(ruta), exist_ok=True)
-    if hasattr(audio_array, "cpu"):
-        arr = audio_array.cpu().numpy()
-    else:
-        arr = np.asarray(audio_array)
-
-    arr = arr.flatten().astype(np.float32)
-    int16_data = (np.clip(arr, -1.0, 1.0) * 32767.0).astype(np.int16)
-
-    with wave.open(ruta, "wb") as wf:
-        wf.setnchannels(1)
-        wf.setsampwidth(2)      # 16-bit
-        wf.setframerate(sample_rate)
-        wf.writeframes(int16_data.tobytes())
+def _aves(idioma):
+    """Nombre, descripción y dato de cada ave, tal como los muestra la app. Intenta leer
+    la base (incluye lo que editó el personal); si no hay conexión, usa Catalogo.py."""
+    try:
+        from Negocio.Aves import cargar_catalogo
+        return [(a["id"], a["textos"][idioma]) for a in cargar_catalogo(idioma)]
+    except Exception as error:
+        print(f"[AVISO] Sin base de datos ({error}): se usan los textos de Catalogo.py")
+        aves = []
+        for id_ave in sorted(Catalogo.AVES_INFO):
+            info = Catalogo.info(id_ave, idioma) or {}
+            aves.append((id_ave, {"nombre": info.get("name", ""), "descripcion": info.get("description", ""),
+                                  "dato": info.get("fun_fact", "")}))
+        return aves
 
 
-def recolectar_todos_los_textos(categoria_filtro="todas", idioma_filtro="todos"):
-    """Extrae todos los textos del sistema categorizados."""
+def recolectar_textos(categoria="todas", idioma_filtro="todos"):
+    """Lista de (idioma, texto, etiqueta) con todo lo que dice la app."""
     items = []
+    for idioma in ("es", "en"):
+        if idioma_filtro not in ("todos", idioma):
+            continue
+        t = Idiomas.TEXTOS[idioma]
+        aves = _aves(idioma)
 
-    # -------------------------------------------------------------
-    # 1. CATÁLOGO DE AVES (Fichas completas, nombres, hábitat, dieta)
-    # -------------------------------------------------------------
-    if categoria_filtro in ("todas", "aves"):
-        for id_ave in sorted(AVES_ES.keys()):
-            es = AVES_ES[id_ave]
-            en = AVES_INFO.get(id_ave, {})
+        if categoria in ("todas", "aves"):
+            for _, a in aves:
+                if not a.get("nombre"):
+                    continue
+                # "Léemelo" y el anuncio al abrir la ficha (Vistas/Detalle.py y Narracion.py)
+                items.append((idioma, f"{a['nombre']}. {a['descripcion']} {t['voz_dato']} {a['dato']}",
+                              f"Ficha {a['nombre']}"))
+                items.append((idioma, a["nombre"], f"Nombre {a['nombre']}"))
+                # Aviso de la cámara en vivo (Vistas/EnVivo.py)
+                items.append((idioma, f"{t['voz_nuevo']} {a['nombre']}", f"Avistamiento {a['nombre']}"))
 
-            # --- Español ---
-            if idioma_filtro in ("todos", "es"):
-                nom_es = es["name"]
-                desc_es = es["description"]
-                dato_es = es["fun_fact"]
+        if categoria in ("todas", "interfaz"):
+            # Todos los textos cortos de la interfaz (botones y etiquetas que se leen al
+            # pasar el mouse) y los anuncios de cada pantalla
+            for clave, valor in t.items():
+                if isinstance(valor, str) and valor.strip() and "{" not in valor and (
+                        len(valor) <= MAX_LETRAS_ETIQUETA or clave.startswith(("intro_", "voz_", "test_voice"))):
+                    items.append((idioma, valor, f"UI {clave}"))
 
-                # Lectura de ficha (versión "¿Sabías que?" usada por la app)
-                ficha_sq_es = f"{nom_es}. {desc_es} ¿Sabías que? {dato_es}"
-                items.append(("es", ficha_sq_es, f"Ficha {nom_es} (¿Sabías que?)", "aves"))
-
-                # Lectura de ficha (versión "Dato curioso:")
-                ficha_dc_es = f"{nom_es}. {desc_es} Dato curioso: {dato_es}"
-                items.append(("es", ficha_dc_es, f"Ficha {nom_es} (Dato curioso)", "aves"))
-
-                # Nombre solo
-                items.append(("es", nom_es, f"Nombre {nom_es}", "aves"))
-
-            # --- Inglés ---
-            if idioma_filtro in ("todos", "en"):
-                nom_en = en.get("name", nom_es)
-                desc_en = en.get("description", desc_es)
-                dato_en = en.get("fun_fact", dato_es)
-
-                # Lectura de ficha (versión "Did you know?" usada por la app)
-                ficha_dyk_en = f"{nom_en}. {desc_en} Did you know? {dato_en}"
-                items.append(("en", ficha_dyk_en, f"Card {nom_en} (Did you know?)", "aves"))
-
-                # Lectura de ficha (versión "Fun fact:")
-                ficha_ff_en = f"{nom_en}. {desc_en} Fun fact: {dato_en}"
-                items.append(("en", ficha_ff_en, f"Card {nom_en} (Fun fact)", "aves"))
-
-                # Nombre solo
-                items.append(("en", nom_en, f"Name {nom_en}", "aves"))
-
-    # -------------------------------------------------------------
-    # 2. INTERFAZ Y NAVEGACIÓN (Botones, anuncios de pantalla)
-    # -------------------------------------------------------------
-    if categoria_filtro in ("todas", "interfaz"):
-        frases_ui = {
-            "es": [
-                "Inicio. Toca un ave para conocerla.",
-                "Cámara en vivo. Los nuevos avistamientos aparecerán aquí.",
-                "Configuración.",
-                "Configuración del sistema y preferencias del visitante.",
-                "Inicio", "Cámara en vivo", "Aves de hoy", "Configuración",
-                "Nuevo visitante", "Léemelo", "Pausar lectura", "Reanudar lectura",
-                "Jugar Trivia", "Volver", "Sonido del ave", "Voz activada.",
-                "Voz desactivada.", "Español", "Inglés", "Test de voz",
-                "Subtítulos de sonido", "Restablecer valores", "Zona del personal",
-                "Cerrar", "Pantalla completa", "Alto contraste", "Tamaño de texto",
-                "Dato curioso:", "¿Sabías que?", "Siguiente", "Ver puntaje",
-                "¡Ganaste un nuevo sello para tu pasaporte!"
-            ],
-            "en": [
-                "Home. Tap a bird to learn about it.",
-                "Live camera. New sightings will pop up here.",
-                "Settings.",
-                "System settings and visitor preferences.",
-                "Home", "Live camera", "Birds of today", "Settings",
-                "New visitor", "Read aloud", "Pause reading", "Resume reading",
-                "Play Trivia", "Back", "Bird sound", "Voice on.",
-                "Voice off.", "Spanish", "English", "Test the voice",
-                "Sound captions", "Reset to defaults", "Staff area",
-                "Close", "Fullscreen", "High contrast", "Text size",
-                "Fun fact:", "Did you know?", "Next", "See score",
-                "You earned a new stamp for your passport!"
-            ]
-        }
-
-        for idioma in ("es", "en"):
-            if idioma_filtro in ("todos", idioma):
-                for frase in frases_ui[idioma]:
-                    items.append((idioma, frase, f"UI [{idioma}] '{frase[:28]}'", "interfaz"))
-
-    # -------------------------------------------------------------
-    # 3. TRIVIAS COMPLETAS (Preguntas, alternativas, explicaciones)
-    # -------------------------------------------------------------
-    if categoria_filtro in ("todas", "trivia"):
-        # --- Trivias en Español ---
-        if idioma_filtro in ("todos", "es"):
-            for id_ave, es_data in AVES_ES.items():
-                nom = es_data["name"]
-                trivias = es_data.get("trivia", [])
-                for i, t in enumerate(trivias, 1):
-                    # Pregunta + alternativas A, B, C
-                    q_text, opts, why = t
-                    letras = ["A", "B", "C"]
-                    opciones_str = " ".join(f"{letras[k]}. {o}." for k, o in enumerate(opts))
-                    texto_pregunta = f"Pregunta {i}. {q_text} {opciones_str}"
-                    items.append(("es", texto_pregunta, f"Trivia {nom} P{i}", "trivia"))
-
-                    # Explicación correcta
-                    resp_ok = f"¡Correcto! {why}"
-                    items.append(("es", resp_ok, f"Trivia {nom} P{i} (Correcto)", "trivia"))
-
-                    # Explicación incorrecta
-                    resp_bad = f"No es esa. {why}"
-                    items.append(("es", resp_bad, f"Trivia {nom} P{i} (Incorrecto)", "trivia"))
-
-            # Puntajes de trivia en español
-            items.append(("es", "¡Excelente! Te sabes todo sobre las aves.", "Puntaje 5/5", "trivia"))
-            items.append(("es", "¡Muy bien! Conoces bastante sobre estas aves.", "Puntaje 3-4", "trivia"))
-            items.append(("es", "¡Buen intento! Vuelve a intentarlo para ganar el sello.", "Puntaje bajo", "trivia"))
-
-        # --- Trivias en Inglés ---
-        if idioma_filtro in ("todos", "en"):
-            for id_ave, en_data in AVES_INFO.items():
-                nom = en_data.get("name", f"Bird {id_ave}")
-                trivias = en_data.get("trivia", [])
-                for i, t in enumerate(trivias, 1):
-                    q_text = t["q"]
-                    opts = t["options"]
-                    why = t["why"]
-                    letras = ["A", "B", "C"]
-                    opciones_str = " ".join(f"{letras[k]}. {o}." for k, o in enumerate(opts))
-                    texto_pregunta = f"Question {i}. {q_text} {opciones_str}"
-                    items.append(("en", texto_pregunta, f"Trivia {nom} Q{i}", "trivia"))
-
-                    # Explicación correcta
-                    resp_ok = f"Correct! {why}"
-                    items.append(("en", resp_ok, f"Trivia {nom} Q{i} (Correct)", "trivia"))
-
-                    # Explicación incorrecta
-                    resp_bad = f"Not quite. {why}"
-                    items.append(("en", resp_bad, f"Trivia {nom} Q{i} (Wrong)", "trivia"))
-
-            # Puntajes de trivia en inglés
-            items.append(("en", "Outstanding! You know everything about the birds.", "Score 5/5", "trivia"))
-            items.append(("en", "Well done! You know a lot about these birds.", "Score 3-4", "trivia"))
-            items.append(("en", "Good try! Try again to earn the stamp.", "Score low", "trivia"))
-
-    return items
+        if categoria in ("todas", "trivia"):
+            for id_ave, a in aves:
+                for k, q in enumerate((Catalogo.info(id_ave, idioma) or {}).get("trivia", []), 1):
+                    items.append((idioma, t["correct"] + q["why"], f"Trivia {a['nombre']} {k} (bien)"))
+                    items.append((idioma, t["wrong"] + q["why"], f"Trivia {a['nombre']} {k} (mal)"))
+            # Puntaje final (Vistas/Trivia.py: mostrar_resultado)
+            total = PREGUNTAS_POR_RONDA
+            n_aves = max(1, len(aves))
+            for n in range(total + 1):
+                mensaje = (t["score_5"] if n == total else
+                           t["score_good"] if n >= total - 2 else t["score_low"])
+                base = t["voz_puntaje"].format(n=n, total=total) + " " + mensaje
+                items.append((idioma, base, f"Puntaje {n}/{total}"))
+                if n >= SELLO_MIN_ACIERTOS:          # además ganó un sello nuevo
+                    for ganados in range(1, n_aves + 1):
+                        items.append((idioma, base + " " + t["voz_sello"].format(n=ganados, total=n_aves),
+                                      f"Puntaje {n}/{total} + sello {ganados}/{n_aves}"))
+    # Sin repetidos
+    vistos, unicos = set(), []
+    for idioma, texto, etiqueta in items:
+        ruta = obtener_ruta_audio_voz(texto, idioma)
+        if ruta and ruta not in vistos:
+            vistos.add(ruta)
+            unicos.append((idioma, texto, etiqueta, ruta))
+    return unicos
 
 
-def calcular_tamano_carpeta(carpeta):
-    """Devuelve el tamaño total de la carpeta en megabytes."""
+def tamano_mb(carpeta):
     total = 0
-    if not os.path.exists(carpeta):
-        return 0.0
-    for root, dirs, files in os.walk(carpeta):
-        for f in files:
-            fp = os.path.join(root, f)
-            total += os.path.getsize(fp)
+    for raiz, _, archivos in os.walk(carpeta):
+        total += sum(os.path.getsize(os.path.join(raiz, f)) for f in archivos)
     return total / (1024 * 1024)
 
 
-def ejecutar_pregeneracion(args):
+def limpiar_sobrantes(items):
+    """Borra los .wav que no corresponden a ningún texto actual."""
+    usados = {os.path.normcase(os.path.abspath(r)) for *_, r in items}
+    borrados = 0
+    for idioma in ("es", "en"):
+        carpeta = os.path.join(CARPETA_VOZ, idioma)
+        if not os.path.isdir(carpeta):
+            continue
+        for f in os.listdir(carpeta):
+            ruta = os.path.join(carpeta, f)
+            if f.endswith(".wav") and os.path.normcase(os.path.abspath(ruta)) not in usados:
+                os.remove(ruta)
+                borrados += 1
+    print(f"[OK] Se borraron {borrados} audios que ya no se usan.")
+
+
+def main(args):
     print("=" * 70)
     print("  PRE-GENERADOR DE VOCES KOKORO TTS — PARQUE ANGOSTURA")
     print("=" * 70)
+    items = recolectar_textos(args.categoria, args.idioma)
+    if args.limpiar:
+        if args.categoria != "todas" or args.idioma != "todos":
+            print("[ERROR] --limpiar solo se puede usar sin --categoria ni --idioma.")
+            return
+        limpiar_sobrantes(items)
+    pendientes = [it for it in items if args.forzar or not os.path.isfile(it[3])]
+    print(f"  * Textos de la app:        {len(items)}")
+    print(f"  * Ya generados:            {len(items) - len(pendientes)}")
+    print(f"  * Por generar:             {len(pendientes)}")
+    if not pendientes:
+        print(f"\n[OK] Todo listo en Style/Voz ({tamano_mb(CARPETA_VOZ):.1f} MB).")
+        return
 
-    # 1. Comprobar PyTorch y aceleración por hardware
     try:
         import torch
-        cuda_disponible = torch.cuda.is_available()
+        cuda = torch.cuda.is_available()
     except ImportError:
-        print("[ERROR] PyTorch no está instalado. Ejecuta: pip install torch")
+        print("[ERROR] Falta PyTorch. Ejecuta: pip install kokoro")
         return
-
-    # Selección de dispositivo (GPU / CPU)
-    if args.device == "cuda" or (args.device == "auto" and cuda_disponible):
-        if not cuda_disponible:
-            print("[AVISO] CUDA solicitado pero no disponible. Cambiando a CPU.")
-            device = "cpu"
-        else:
-            device = "cuda"
-            nombre_gpu = torch.cuda.get_device_name(0)
-            print(f"[OK] Aceleración GPU activada: {nombre_gpu}")
-    else:
+    device = "cuda" if args.device == "cuda" or (args.device == "auto" and cuda) else "cpu"
+    if device == "cuda" and not cuda:
+        print("[AVISO] Se pidió CUDA pero no hay GPU NVIDIA disponible: se usa la CPU.")
         device = "cpu"
-        num_cpus = os.cpu_count() or 4
-        print(f"[INFO] Ejecutando en CPU ({num_cpus} núcleos disponibles).")
+    print(f"[INFO] Generando en {'GPU: ' + torch.cuda.get_device_name(0) if device == 'cuda' else 'CPU'}")
 
-    # 2. Recolectar textos
-    print("\n[INFO] Recolectando catálogo de aves, pantallas y trivias...")
-    items = recolectar_todos_los_textos(categoria_filtro=args.categoria, idioma_filtro=args.idioma)
-
-    # Filtrar según si ya existen en disco
-    pendientes = []
-    for idioma, texto, etiqueta, categoria in items:
-        ruta = obtener_ruta_audio_voz(texto, idioma)
-        if args.forzar or not os.path.isfile(ruta):
-            pendientes.append((idioma, texto, etiqueta, categoria, ruta))
-
-    total = len(pendientes)
-    total_general = len(items)
-    ya_existentes = total_general - total
-
-    print(f"  * Total de textos catalogados:  {total_general}")
-    print(f"  * Ya generados en disco:       {ya_existentes}")
-    print(f"  * Pendientes por generar:      {total}")
-
-    if total == 0:
-        print("\n[✔] ¡Todos los audios ya están generados en Style/Voz/! Nada pendiente.")
-        print(f"    Espacio ocupado en disco: {calcular_tamano_carpeta(CARPETA_VOZ):.1f} MB")
-        return
-
-    # 3. Cargar Kokoro TTS
-    print("\n[INFO] Cargando modelo Kokoro-82M...")
-    t_carga = time.time()
+    print("[INFO] Cargando Kokoro-82M…")
     try:
         from kokoro import KPipeline
-        p_es = KPipeline(lang_code="e", repo_id=REPO_ID, device=device)
-        p_en = KPipeline(lang_code="a", repo_id=REPO_ID, model=p_es.model, device=device)
-        p_es.load_voice(VOCES["es"])
-        p_en.load_voice(VOCES["en"])
-        print(f"[OK] Modelo cargado en {time.time() - t_carga:.2f} s.")
+        from Componentes.Narrador import guardar_wav, limpiar_texto
+        es = KPipeline(lang_code=CODIGO_KOKORO["es"], repo_id=REPO_ID, device=device)
+        en = KPipeline(lang_code=CODIGO_KOKORO["en"], repo_id=REPO_ID, model=es.model, device=device)
+        es.load_voice(VOCES["es"])
+        en.load_voice(VOCES["en"])
     except Exception as error:
         print(f"[ERROR] No se pudo cargar Kokoro TTS: {error}")
         return
+    pipelines = {"es": es, "en": en}
+    import numpy as np
 
-    pipelines = {"es": p_es, "en": p_en}
-
-    # 4. Proceso de síntesis
-    print("\n" + "-" * 70)
-    print(f"  Iniciando generación de {total} audios...")
-    print("-" * 70)
-
-    t_inicio = time.time()
-    errores = 0
-
-    for idx, (idioma, texto, etiqueta, categoria, ruta) in enumerate(pendientes, 1):
+    inicio, errores = time.time(), 0
+    for i, (idioma, texto, etiqueta, ruta) in enumerate(pendientes, 1):
         t0 = time.time()
         try:
-            pipe = pipelines[idioma]
-            voz = VOCES[idioma]
-            chunks = []
-
-            for res in pipe(texto, voice=voz, speed=1.0):
-                if res.output is not None and res.output.audio is not None:
-                    chunks.append(res.output.audio)
-
-            if chunks:
-                if len(chunks) == 1:
-                    audio_final = chunks[0]
-                else:
-                    audio_final = np.concatenate([
-                        c.cpu().numpy() if hasattr(c, "cpu") else np.asarray(c) for c in chunks
-                    ])
-                guardar_wav(ruta, audio_final)
-                dt = time.time() - t0
-
-                # Estimación de tiempo restante (ETA)
-                transcurrido = time.time() - t_inicio
-                promedio = transcurrido / idx
-                restante = promedio * (total - idx)
-                min_rest, seg_rest = divmod(int(restante), 60)
-
-                porcentaje = (idx / total) * 100.0
-                print(f"[{idx:3d}/{total:3d}] ({porcentaje:5.1f}%) ✔ {etiqueta:<36} [{dt:.2f}s] ETA: {min_rest:02d}:{seg_rest:02d}")
-            else:
-                print(f"[{idx:3d}/{total:3d}] ⚠ Sin audio generado: {etiqueta}")
-                errores += 1
-        except Exception as err:
-            print(f"[{idx:3d}/{total:3d}] ✖ Error en '{etiqueta}': {err}")
+            trozos = [r.output.audio for r in pipelines[idioma](limpiar_texto(texto), voice=VOCES[idioma], speed=1.0)
+                      if r.output is not None and r.output.audio is not None]
+            if not trozos:
+                raise RuntimeError("Kokoro no devolvió audio")
+            guardar_wav(ruta, np.concatenate([t.cpu().numpy() if hasattr(t, "cpu") else np.asarray(t)
+                                              for t in trozos]))
+            restante = (time.time() - inicio) / i * (len(pendientes) - i)
+            print(f"[{i:4d}/{len(pendientes)}] ✔ {etiqueta[:40]:<40} {time.time() - t0:5.2f}s"
+                  f"  faltan ~{int(restante // 60):02d}:{int(restante % 60):02d}")
+        except Exception as error:
             errores += 1
+            print(f"[{i:4d}/{len(pendientes)}] ✖ {etiqueta}: {error}")
 
-    tiempo_total = time.time() - t_inicio
-    min_tot, seg_tot = divmod(int(tiempo_total), 60)
-    mb_total = calcular_tamano_carpeta(CARPETA_VOZ)
-
-    print("\n" + "=" * 70)
-    print("  ¡PRE-GENERACIÓN DE AUDIOS COMPLETADA!")
+    minutos, segundos = divmod(int(time.time() - inicio), 60)
     print("=" * 70)
-    print(f"  * Audios generados exitosamente: {total - errores}")
-    print(f"  * Errores:                       {errores}")
-    print(f"  * Tiempo total de procesamiento: {min_tot}m {seg_tot}s")
-    print(f"  * Tamaño total de Style/Voz/:    {mb_total:.2f} MB")
-    print(f"  * Ubicación:                     {CARPETA_VOZ}")
-    print("=" * 70)
-    print("\nPASOS SIGUIENTES PARA LLEVAR LOS AUDIOS AL PARQUE:")
-    print("  1. Copia la carpeta 'Style/Voz' completa a un pendrive (o haz git commit y push).")
-    print("  2. En el computador del parque, pega la carpeta en 'Style/Voz'.")
-    print("  3. ¡Listo! La aplicación reproducirá todos los audios al instante (0 ms delay).")
+    print(f"  Generados: {len(pendientes) - errores}   Errores: {errores}   Tiempo: {minutos}m {segundos}s")
+    print(f"  Style/Voz ocupa {tamano_mb(CARPETA_VOZ):.1f} MB  ({CARPETA_VOZ})")
+    print("  Copia la carpeta Style/Voz a los PC del parque y la voz sonará al instante.")
     print("=" * 70)
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description="Pre-generador masivo de audios Kokoro TTS para Parque Angostura.")
-    parser.add_argument("--device", choices=["auto", "cuda", "cpu"], default="auto",
-                        help="Dispositivo para procesar el modelo: 'cuda' (GPU NVIDIA) o 'cpu'. Por defecto: auto.")
-    parser.add_argument("--idioma", choices=["todos", "es", "en"], default="todos",
-                        help="Idioma a generar: 'todos', 'es' (español) o 'en' (inglés).")
-    parser.add_argument("--categoria", choices=["todas", "aves", "interfaz", "trivia"], default="todas",
-                        help="Categoría a generar: 'todas', 'aves', 'interfaz' o 'trivia'.")
-    parser.add_argument("--forzar", action="store_true",
-                        help="Sobrescribe los audios aunque ya existan en disco.")
-    
-    args = parser.parse_args()
-    ejecutar_pregeneracion(args)
+    p = argparse.ArgumentParser(description="Pre-genera los audios de voz (Kokoro TTS).")
+    p.add_argument("--device", choices=["auto", "cuda", "cpu"], default="auto")
+    p.add_argument("--idioma", choices=["todos", "es", "en"], default="todos")
+    p.add_argument("--categoria", choices=["todas", "aves", "interfaz", "trivia"], default="todas")
+    p.add_argument("--forzar", action="store_true", help="vuelve a generar aunque ya existan")
+    p.add_argument("--limpiar", action="store_true", help="borra los audios que ya no se usan")
+    main(p.parse_args())
