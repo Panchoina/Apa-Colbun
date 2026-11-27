@@ -19,7 +19,7 @@ import random
 import tkinter as tk
 from functools import lru_cache
 
-from PIL import Image, ImageDraw, ImageFilter
+from PIL import Image, ImageDraw, ImageFilter, ImageFont, ImageOps
 
 # Supermuestreo: se dibuja al doble de tamaño y se reduce, así los bordes curvos
 # quedan suaves (Tkinter no suaviza las curvas por su cuenta)
@@ -230,6 +230,148 @@ def boton_reproducir(diametro, fondo, icono, pausa):
     else:
         d.polygon([(23 * k, 16 * k), (23 * k, 44 * k), (45 * k, 30 * k)], fill=_rgba(icono))
     return _reducir(im, diametro, diametro)
+
+
+@lru_cache(maxsize=64)
+def pildora_degradado(ancho, alto, color_a, color_b):
+    """Píldora con degradado horizontal (el botón naranja grande del diseño Canva)."""
+    W, H = ancho * _AA, alto * _AA
+    a, b = _hex(color_a), _hex(color_b)
+    tira = Image.new("RGB", (W, 1))
+    tira.putdata([tuple(int(a[k] + (b[k] - a[k]) * x / max(1, W - 1)) for k in range(3)) for x in range(W)])
+    relleno = tira.resize((W, H))
+    mascara = Image.new("L", (W, H), 0)
+    ImageDraw.Draw(mascara).rounded_rectangle((0, 0, W - 1, H - 1), H // 2, fill=255)
+    im = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+    im.paste(relleno, (0, 0), mascara)
+    return _reducir(im, ancho, alto)
+
+
+@lru_cache(maxsize=32)
+def medalla_ave(diametro, color, borde="#FFFFFF"):
+    """Medalla del pasaporte: círculo de color con una silueta de ave en vuelo (blanca)."""
+    D = diametro * _AA
+    im = Image.new("RGBA", (D, D), (0, 0, 0, 0))
+    d = ImageDraw.Draw(im)
+    d.ellipse((0, 0, D - 1, D - 1), fill=_rgba(color), outline=_rgba(borde), width=max(1, D // 14))
+    # Ave estilizada: dos alas curvas que se juntan en el cuerpo
+    k = D / 100
+    blanco = (255, 255, 255, 255)
+    d.polygon([(22 * k, 44 * k), (36 * k, 36 * k), (50 * k, 52 * k), (64 * k, 36 * k), (78 * k, 44 * k),
+               (64 * k, 46 * k), (52 * k, 64 * k), (48 * k, 64 * k), (36 * k, 46 * k)], fill=blanco)
+    d.ellipse((45 * k, 56 * k, 55 * k, 70 * k), fill=blanco)
+    return _reducir(im, diametro, diametro)
+
+
+@lru_cache(maxsize=4)
+def logo_para_fondo_oscuro(ruta, alto):
+    """Logo de Colbún para el menú azul: el texto gris pasa a blanco y la espiral de
+    colores se mantiene (los píxeles grises son los que tienen poca saturación)."""
+    im = Image.open(ruta).convert("RGBA")
+    im = im.resize((int(im.width * alto / im.height), alto), Image.LANCZOS)
+    pix = im.load()
+    for y in range(im.height):
+        for x in range(im.width):
+            r, g, b, a = pix[x, y]
+            if a and max(r, g, b) - min(r, g, b) < 40:     # gris: se vuelve blanco
+                pix[x, y] = (255, 255, 255, a)
+    return im
+
+
+@lru_cache(maxsize=4)
+def logo_una_tinta(ruta, alto):
+    """Logo de Colbún a una tinta (todo blanco), como en el manual de marca 1.4.4.
+    Para que los tres arcos de la espiral no se fundan en una mancha, donde un arco
+    se monta sobre otro (salto brusco de color) se deja una línea fina transparente."""
+    import numpy as np
+    im = Image.open(ruta).convert("RGBA")
+    a = np.asarray(im).astype(np.int32)
+    rgb, alfa = a[..., :3], a[..., 3]
+    color = ((rgb.max(-1) - rgb.min(-1)) > 60) & (alfa > 250)
+    color[int(im.height * 0.85):, :] = False         # los puntos de "Transforma · Impulsa" quedan enteros
+    borde = np.zeros(alfa.shape, bool)
+    for dy, dx in ((0, 4), (4, 0), (4, 4), (4, -4)):
+        vecino = np.roll(rgb, (dy, dx), (0, 1))
+        salto = np.sqrt(((rgb - vecino) ** 2).sum(-1)) > 50
+        borde |= salto & color & np.roll(color, (dy, dx), (0, 1))
+    grosor = max(3, int(13 * im.height / 600) | 1)   # ~1 px a la altura del menú
+    linea = np.asarray(Image.fromarray((borde * 255).astype(np.uint8)).filter(ImageFilter.MaxFilter(grosor)))
+    nueva = Image.new("RGBA", im.size, (255, 255, 255, 255))
+    nueva.putalpha(Image.fromarray(np.clip(alfa - linea.astype(np.int32), 0, 255).astype(np.uint8)))
+    return nueva.resize((int(im.width * alto / im.height), alto), Image.LANCZOS)
+
+
+def mascara_ola(ancho, alto, amplitud=16, ondas=1.6):
+    """Máscara con el borde de abajo ondulado (como agua): la portada del inicio
+    termina en una ola en vez de una línea recta."""
+    W, H = ancho * _SS, alto * _SS
+    m = Image.new("L", (W, H), 0)
+    puntos = [(0, 0), (W, 0)]
+    for i in range(65):
+        x = W - W * i / 64
+        y = H - amplitud * _SS * (1 + math.sin(2 * math.pi * ondas * i / 64)) - 2
+        puntos.append((x, y))
+    ImageDraw.Draw(m).polygon(puntos, fill=255)
+    return m.resize((ancho, alto), Image.LANCZOS)
+
+
+@lru_cache(maxsize=16)
+def tarjeta_flotante(ancho, alto, radio, color, margen=14):
+    """Tarjeta redondeada con sombra, con fondo TRANSPARENTE (RGBA): se puede poner
+    sobre una foto (por ejemplo, el pasaporte encima de la portada)."""
+    W, H = (ancho + 2 * margen) * _SS, (alto + 2 * margen) * _SS
+    sombra = Image.new("L", (W, H), 0)
+    x0, y0 = margen * _SS, margen * _SS + 4 * _SS
+    ImageDraw.Draw(sombra).rounded_rectangle((x0, y0, x0 + ancho * _SS, y0 + alto * _SS), radio * _SS, fill=90)
+    sombra = sombra.filter(ImageFilter.GaussianBlur(8 * _SS))
+    im = Image.new("RGBA", (W, H), (6, 22, 30, 0))
+    im.putalpha(sombra)
+    cuerpo = Image.new("L", (W, H), 0)
+    ImageDraw.Draw(cuerpo).rounded_rectangle((margen * _SS, margen * _SS, margen * _SS + ancho * _SS,
+                                              margen * _SS + alto * _SS), radio * _SS, fill=255)
+    im.paste(Image.new("RGBA", (W, H), _rgba(color)), (0, 0), cuerpo)
+    return im.resize((W // _SS, H // _SS), Image.LANCZOS)
+
+
+def _fuente_pil(tam, negrita=True):
+    """Fuente TrueType para escribir sobre imágenes (Segoe UI en Windows; si no, la básica)."""
+    for nombre in (("segoeuib.ttf", "seguisb.ttf") if negrita else ("segoeui.ttf",)) + ("arialbd.ttf", "arial.ttf"):
+        try:
+            return ImageFont.truetype(nombre, tam)
+        except OSError:
+            continue
+    return ImageFont.load_default()
+
+
+@lru_cache(maxsize=16)
+def pildora_con_texto(texto, color, color_texto, tam=15):
+    """Píldora con su texto, en RGBA (para dibujarla sobre el video)."""
+    fuente = _fuente_pil(tam)
+    ancho = int(fuente.getlength(texto)) + 44
+    alto = tam + 24
+    im = pildora(ancho, alto, color).copy()
+    ImageDraw.Draw(im).text((ancho / 2, alto / 2), texto, font=fuente, fill=_hex(color_texto), anchor="mm")
+    return im
+
+
+def tarjeta_avistamiento(foto, etiqueta, nombre, hora, fondo, borde, color_nombre, color_suave):
+    """Tarjeta de "nuevo avistamiento" en RGBA: borde de color, foto del ave y textos."""
+    W, H, r = 430, 140, 20
+    im = Image.new("RGBA", (W * _SS, H * _SS), (0, 0, 0, 0))
+    d = ImageDraw.Draw(im)
+    d.rounded_rectangle((0, 0, W * _SS - 1, H * _SS - 1), r * _SS, fill=_rgba(borde))
+    d.rounded_rectangle((3 * _SS, 3 * _SS, (W - 3) * _SS - 1, (H - 3) * _SS - 1), (r - 3) * _SS, fill=_rgba(fondo))
+    im = im.resize((W, H), Image.LANCZOS)
+    if foto is not None:
+        f = redondear(ImageOps.fit(foto.convert("RGB"), (150, 112), Image.LANCZOS), 12, fondo)
+        im.paste(f, (14, 14))
+    d = ImageDraw.Draw(im)
+    x = 180
+    d.text((x, 22), etiqueta, font=_fuente_pil(13), fill=_hex(borde))
+    tam = 24 if len(nombre) <= 16 else 19
+    d.text((x, 46), nombre, font=_fuente_pil(tam), fill=_hex(color_nombre))
+    d.text((x, 98), hora, font=_fuente_pil(14, False), fill=_hex(color_suave))
+    return im
 
 
 # ---------- Confeti ----------

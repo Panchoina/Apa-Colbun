@@ -10,11 +10,15 @@
 # Es una parte de la clase PanelAves (Interfaz.py): sus métodos usan `self`
 # para acceder a la aplicación, los colores (self.p), los textos (self.t) y el resto.
 # =====================================================================
+import time
 import tkinter as tk
 
 from PIL import Image, ImageDraw, ImageOps, ImageTk
 
+import Estilo
 from Config import ALTO_CAMARA, ANCHO_CAMARA
+from Componentes import Efectos
+from Negocio import Historial
 
 try:
     import cv2
@@ -53,6 +57,10 @@ def icono_tachado(tipo, tam, color, fondo, raya):
     return im.resize((tam, tam), Image.LANCZOS)
 REFRESCO_VIDEO_MS = 30                      # cada cuánto se revisa si hay un cuadro nuevo
 TARJETA_VISIBLE_MS = 8000                   # cuánto dura la tarjeta de "nuevo avistamiento"
+FONDO_CINE = "#0A1622"                      # fondo oscuro de la ventana (diseño Figma)
+RADIO_VIDEO = 22                            # esquinas redondeadas del video
+PILDORA_VISIBLE_S = 10                      # el aviso de conexión se ve 10 s...
+PILDORA_DESVANECE_S = 1.2                   # ...y luego se desvanece en este tiempo
 
 
 class VistaEnVivo:
@@ -122,45 +130,143 @@ class VistaEnVivo:
         for hijo in v.winfo_children():
             hijo.destroy()
         v.title(f"{self.t('nav_live')} · {self.t('app_title')}")
-        v.configure(bg=p["BG"])
+        cine = "#000000" if self.contraste else FONDO_CINE      # fondo oscuro tipo cine (diseño Figma)
+        v.configure(bg=cine)
 
         # Franja con los colores de la marca, igual que en la ventana principal
         franja = tk.Canvas(v, height=5, highlightthickness=0, bd=0, bg=p["SURFACE"])
         franja.pack(fill="x")
         franja.bind("<Configure>", lambda e: self._dibujar_franja(franja, e.width))
 
+        # ---------- Fila inferior: datos del día (chips oscuros) ----------
+        self._fila_chips = tk.Frame(v, bg=cine)
+        self._fila_chips.pack(side="bottom", fill="x", padx=24, pady=(0, 16))
+        self._chips_camara()
+
         # ---------- Recuadro del video ----------
-        marco = tk.Frame(v, bg=p["VIDEO"])
-        marco.pack(fill="both", expand=True, padx=12, pady=12)
-        self.lbl_video = tk.Label(marco, bg=p["VIDEO"], fg="#C5CDD8", font=self.f(14),
-                                  text=self.t("live_connecting"))
-        self.lbl_video.pack(fill="both", expand=True)
+        # Las esquinas redondeadas, la píldora EN VIVO y la tarjeta de "nuevo avistamiento"
+        # se dibujan sobre cada cuadro del video (ver _decorar_cuadro): así tienen fondo
+        # transparente, cosa que un widget de Tkinter encima del video no puede tener.
+        self.lbl_video = tk.Label(v, bg=cine, fg="#C5CDD8", font=self.f(14), text=self.t("live_connecting"))
+        self.lbl_video.pack(fill="both", expand=True, padx=24, pady=(18, 14))
+        self.lbl_video.bind("<Button-1>", self._clic_video)
         self._foto_video, self._n_video = None, -1   # se repinta desde cero
+        self._cine = cine
+        self._pill_img = None                        # píldora EN VIVO ya dibujada (RGBA)
+        self._pill_estado = None
+        self._tarjeta_img = None                     # tarjeta de nuevo avistamiento (RGBA) o None
+        self._tarjeta_caja = None                    # dónde quedó dibujada (para cerrarla con un clic)
+        self.tarjeta_cam = True                      # la ventana está lista para mostrar avisos
 
-        # "Píldora" arriba a la izquierda: EN VIVO o video grabado (y por qué)
-        self.pill_cam = tk.Label(marco, text="", bg=COLOR_EN_VIVO[0], fg=COLOR_EN_VIVO[1],
-                                 font=self.f(10, True), padx=12, pady=6, compound="left")
-        self.pill_cam.place(x=16, y=16)
-        self._pill_estado = None                     # solo se redibuja cuando cambia
-        self._iconos_pill = {}
+    def _poner_pildora(self, texto, colores, icono=None):
+        """Prepara la píldora EN VIVO / video grabado (solo si cambió el estado).
+        `icono`: None o (tipo, raya) para dibujar la cámara o el PC tachado a la izquierda."""
+        if (texto, colores, icono) == self._pill_estado:
+            return
+        self._pill_estado = (texto, colores, icono)
+        self._pill_desde = time.monotonic()          # se muestra 10 s y luego se desvanece
+        if not texto:
+            self._pill_img = None
+            return
+        # Se dibuja con Pillow: "▶" no existe en esa fuente, se usa "●"
+        texto = texto.replace("▶", "●")
+        if icono is None:
+            self._pill_img = Efectos.pildora_con_texto(texto, colores[0], colores[1], 16)
+            return
+        tipo, raya = icono
+        fuente = Efectos._fuente_pil(16)
+        lado = 24
+        ancho = int(fuente.getlength(texto)) + lado + 52
+        alto = 16 + 24
+        img = Efectos.pildora(ancho, alto, colores[0]).copy()
+        dibujo = icono_tachado(tipo, lado, colores[1], colores[0], raya)
+        img.alpha_composite(dibujo, (20, (alto - lado) // 2))
+        ImageDraw.Draw(img).text((20 + lado + 8, alto / 2), texto, font=fuente,
+                                 fill=Efectos._hex(colores[1]), anchor="lm")
+        self._pill_img = img
 
-        # ---------- Tarjeta de "nuevo avistamiento" (abajo a la derecha, se oculta sola) ----------
-        t = self.tarjeta_cam = tk.Frame(marco, bg=p["SURFACE"], highlightthickness=2,
-                                        highlightbackground=p["C3"], cursor="hand2")
-        self.cam_foto = tk.Label(t, bg=p["PLACEHOLDER"])
-        self.cam_foto.pack(side="left")
-        textos = tk.Frame(t, bg=p["SURFACE"], padx=14)
-        textos.pack(side="left")
-        tk.Label(textos, text=self.t("new_sighting"), bg=p["SURFACE"], fg=p["MUTED"],
-                 font=self.f(9, True)).pack(anchor="w")
-        self.cam_nombre = tk.Label(textos, bg=p["SURFACE"], fg=p["TEXT"], font=self.f(14, True),
-                                   wraplength=220, justify="left")
-        self.cam_nombre.pack(anchor="w")
-        self.cam_hora = tk.Label(textos, bg=p["SURFACE"], fg=p["MUTED"], font=self.f(10))
-        self.cam_hora.pack(anchor="w")
-        # Tocar la tarjeta la cierra antes de tiempo
-        for w in (t, self.cam_foto, textos, *textos.winfo_children()):
-            w.bind("<Button-1>", lambda e: self._ocultar_tarjeta())
+    def _actualizar_pill(self, estado):
+        """Píldora según el origen del video:
+            connected  verde   EN VIVO
+            fallback   ámbar   cámara tachada: el servidor muestra su video grabado
+            local      rojo    PC tachado: sin servidor, video grabado de este PC
+            error      rojo    PC tachado: sin servidor y sin video local"""
+        if estado == "connected":
+            self._poner_pildora(self.t("live_on"), COLOR_EN_VIVO)
+        elif estado == "fallback":
+            self._poner_pildora(self.t("live_rec_cam"), COLOR_GRABADO, ("camara", COLOR_TACHADO))
+        elif estado in ("local", "error"):
+            texto = self.t("live_rec_local" if estado == "local" else "live_no_server")
+            self._poner_pildora(texto, COLOR_SIN_SERVIDOR, ("pc", COLOR_SIN_SERVIDOR[1]))
+        else:
+            self._poner_pildora(None, None)
+
+    def _decorar_cuadro(self, img):
+        """Esquinas redondeadas + píldora + tarjeta, dibujadas sobre el cuadro del video."""
+        w, h = img.size
+        clave = (w, h, self._cine)
+        if getattr(self, "_mascara_video", (None,))[0] != clave:
+            mascara = ImageOps.invert(Efectos.mascara_redondeada(w, h, RADIO_VIDEO))
+            self._mascara_video = (clave, mascara, Image.new("RGB", (w, h), Efectos._hex(self._cine)))
+        _, mascara, fondo = self._mascara_video
+        img.paste(fondo, (0, 0), mascara)            # fuera de las esquinas: color de la ventana
+        pill = self._pill_visible()
+        if pill is not None:
+            img.paste(pill, (20, 20), pill)
+        self._tarjeta_caja = None
+        if self._tarjeta_img is not None:
+            tw, th = self._tarjeta_img.size
+            x, y = w - tw - 22, h - th - 22
+            img.paste(self._tarjeta_img, (x, y), self._tarjeta_img)
+            self._tarjeta_caja = (x, y, x + tw, y + th, w, h)
+        return img
+
+    def _pill_visible(self):
+        """La píldora de conexión se ve PILDORA_VISIBLE_S segundos y después se desvanece
+        en PILDORA_DESVANECE_S. Vuelve a aparecer si cambia el estado de la conexión."""
+        if self._pill_img is None:
+            return None
+        t = time.monotonic() - self._pill_desde - PILDORA_VISIBLE_S
+        if t <= 0:
+            return self._pill_img
+        if t >= PILDORA_DESVANECE_S:
+            return None
+        opacidad = 1 - t / PILDORA_DESVANECE_S
+        pill = self._pill_img.copy()
+        pill.putalpha(pill.getchannel("A").point(lambda a: int(a * opacidad)))
+        return pill
+
+    def _clic_video(self, e):
+        """Tocar la tarjeta de nuevo avistamiento la cierra antes de tiempo."""
+        caja = self._tarjeta_caja
+        if not caja:
+            return
+        x0, y0, x1, y1, w, h = caja
+        # El cuadro está centrado en el recuadro: se pasa el clic a coordenadas del cuadro
+        dx = (self.lbl_video.winfo_width() - w) / 2
+        dy = (self.lbl_video.winfo_height() - h) / 2
+        if x0 <= e.x - dx <= x1 and y0 <= e.y - dy <= y1:
+            self._ocultar_tarjeta()
+
+    def _chips_camara(self):
+        """Fila de chips oscuros bajo el video: avistamientos de hoy, especies, la más vista
+        y el atajo de pantalla completa. Se actualiza con cada avistamiento nuevo."""
+        fila = getattr(self, "_fila_chips", None)
+        if fila is None or not fila.winfo_exists():
+            return
+        cine = fila["bg"]
+        for hijo in fila.winfo_children():
+            hijo.destroy()
+        filas = Historial.obtener_avistamientos_hoy()
+        resumen = Historial.resumir_por_ave(filas)
+        datos = [("🔭", f"{len(filas)} {self.t('sightings')}", self.p["C3"]),
+                 ("🍃", f"{len(resumen)} {self.t('different_species')}", self.p["C2"])]
+        if resumen:
+            mas = self.ave_por_id(max(resumen, key=lambda r: r["veces"])["id_ave"])
+            if mas:
+                datos.append(("★", f"{self.t('most_seen')}: {mas['nombre']}", Estilo.AMARILLO))
+        for icono, texto, color in datos:
+            self.chip(fila, icono, texto, color, fondo=cine, oscuro=True, tam=10).pack(side="left", padx=(0, 10))
 
     def _dibujar_franja(self, c, ancho):
         p = self.p
@@ -189,7 +295,7 @@ class VistaEnVivo:
                 self.lbl_video.configure(text=self.t("no_cv"))
             elif rgb is not None and n != self._n_video:      # solo si llegó un cuadro nuevo
                 self._n_video = n
-                img = Image.fromarray(rgb)
+                img = self._decorar_cuadro(Image.fromarray(rgb))
                 foto = self._foto_video
                 if foto is not None and (foto.width(), foto.height()) == img.size:
                     foto.paste(img)                          # reutiliza la misma imagen de Tk
@@ -204,41 +310,6 @@ class VistaEnVivo:
             self._job_cam = self.app.after(REFRESCO_VIDEO_MS, self._pintar_camara)
         except tk.TclError:
             pass                                    # la ventana se cerró mientras tanto
-
-    def _actualizar_pill(self, estado):
-        """Píldora según el origen del video:
-            connected  verde   EN VIVO
-            fallback   ámbar   cámara tachada: el servidor muestra su video grabado
-            local      rojo    PC tachado: sin servidor, video grabado de este PC
-            error      rojo    PC tachado: sin servidor y sin video local"""
-        if estado == self._pill_estado:
-            return
-        self._pill_estado = estado
-        if estado == "connected":
-            self.pill_cam.configure(text=self.t("live_on"), image="",
-                                    bg=COLOR_EN_VIVO[0], fg=COLOR_EN_VIVO[1])
-        elif estado == "fallback":
-            self.pill_cam.configure(text="  " + self.t("live_rec_cam"),
-                                    image=self._icono_pill("camara", COLOR_GRABADO, COLOR_TACHADO),
-                                    bg=COLOR_GRABADO[0], fg=COLOR_GRABADO[1])
-        elif estado in ("local", "error"):
-            texto = self.t("live_rec_local" if estado == "local" else "live_no_server")
-            self.pill_cam.configure(text="  " + texto,
-                                    image=self._icono_pill("pc", COLOR_SIN_SERVIDOR, COLOR_SIN_SERVIDOR[1]),
-                                    bg=COLOR_SIN_SERVIDOR[0], fg=COLOR_SIN_SERVIDOR[1])
-        else:
-            self.pill_cam.place_forget()
-            return
-        self.pill_cam.place(x=16, y=16)
-
-    def _icono_pill(self, tipo, colores, raya):
-        """Ícono de la píldora, del tamaño del texto (se guarda para no redibujarlo)."""
-        tam = max(16, int(21 * self.escala))
-        clave = (tipo, tam, colores, raya)
-        if clave not in self._iconos_pill:
-            fondo, figura = colores
-            self._iconos_pill[clave] = ImageTk.PhotoImage(icono_tachado(tipo, tam, figura, fondo, raya))
-        return self._iconos_pill[clave]
 
     # =================================================================
     # Nuevo avistamiento
@@ -255,27 +326,22 @@ class VistaEnVivo:
         # Foto: el recorte del ave que tomó la cámara (o, si no hay, la de referencia)
         foto = None
         if cv2 is not None and ev.get("imagen") is not None:
-            rgb = cv2.cvtColor(ev["imagen"], cv2.COLOR_BGR2RGB)
-            foto = ImageTk.PhotoImage(ImageOps.fit(Image.fromarray(rgb), (150, 112), Image.LANCZOS))
-        elif ave:
-            foto = self.foto(ave["imagen"], 150, 112)
-        if foto:
-            self.cam_foto.configure(image=foto)
-            self.cam_foto.image = foto
-        self.cam_nombre.configure(text=nombre)
-        self.cam_hora.configure(text=f"🕒 {self.hora(ev['momento'])}")
-        # Se muestra y se programa que se oculte sola
-        self.tarjeta_cam.place(relx=1.0, rely=1.0, x=-18, y=-18, anchor="se")
-        self.tarjeta_cam.lift()
+            foto = Image.fromarray(cv2.cvtColor(ev["imagen"], cv2.COLOR_BGR2RGB))
+        elif ave and self.resolver_imagen(ave["imagen"]):
+            foto = self._original(self.resolver_imagen(ave["imagen"]))
+        p = self.p
+        self._tarjeta_img = Efectos.tarjeta_avistamiento(
+            foto, "●  " + self.t("new_sighting"), nombre, f"{self.t('last_seen')} {self.hora(ev['momento'])}",
+            p["SURFACE"], p["C3"], p["TITULO"], p["MUTED"])
         if self._job_tarjeta:
             self.app.after_cancel(self._job_tarjeta)
         self._job_tarjeta = self.app.after(TARJETA_VISIBLE_MS, self._ocultar_tarjeta)
         self.hablar(f"{self.t('voz_nuevo')} {nombre}")
+        self.app.after(1500, self._chips_camara)      # da tiempo a que la base registre el avistamiento
 
     def _ocultar_tarjeta(self):
         self._job_tarjeta = None
         try:
-            if self.tarjeta_cam is not None:
-                self.tarjeta_cam.place_forget()
+            self._tarjeta_img = None                 # desaparece en el próximo cuadro
         except tk.TclError:
             pass

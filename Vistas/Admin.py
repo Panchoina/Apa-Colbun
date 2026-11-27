@@ -38,21 +38,123 @@ class VistaAdmin:
     # =================================================================
     # Acceso
     # =================================================================
+    # =================================================================
+    # Marco del panel: encabezado gris grafito, aviso y barra lateral
+    # =================================================================
+    # El panel se ve claramente distinto de la app del visitante (que es azul), para
+    # que el personal siempre sepa que está en modo administrador.
+    def header_admin(self):
+        """Encabezado del panel: título, distintivo naranja "MODO ADMINISTRADOR", logo y
+        botón para volver a la app. Debajo, una franja naranja y un aviso."""
+        p = self.p
+        h = tk.Frame(self.root, bg=p["ADM_NAV"], padx=20, pady=12)
+        h.pack(fill="x")
+        candado = tk.Label(h, text="🔒", bg=p["ADM_ACENTO"], fg="#FFFFFF", font=self.f(15, True), width=3)
+        candado.pack(side="left", ipady=4)
+        titulos = tk.Frame(h, bg=p["ADM_NAV"])
+        titulos.pack(side="left", padx=(12, 14))
+        tk.Label(titulos, text=self.t("admin_header"), bg=p["ADM_NAV"], fg=p["ADM_TXT"],
+                 font=self.f(15, titulo=True)).pack(anchor="w")
+        tk.Label(titulos, text=self.t("admin_header_sub"), bg=p["ADM_NAV"], fg=p["ADM_SUB"],
+                 font=self.f(9, True)).pack(anchor="w")
+        self.pildora(h, self.t("admin_badge"), lambda: None, p["ADM_ACENTO"], "#FFFFFF", p["ADM_NAV"],
+                     tam=9, padx=12, pady=5).pack(side="left")
+
+        logo = self._cargar_logo()
+        if logo:
+            etiqueta = tk.Label(h, image=logo, bg=p["ADM_NAV"])
+            etiqueta.image = logo
+            etiqueta.pack(side="right", padx=(16, 0))
+        self.pildora(h, self.t("admin_back_app"), lambda: self.ir("inicio"), p["ADM_NAV"], p["ADM_TXT"],
+                     p["ADM_NAV"], tam=10, padx=14, pady=7, borde=p["ADM_SUB"]).pack(side="right")
+
+        # Franja naranja + aviso: "solo personal autorizado"
+        tk.Frame(self.root, bg=p["ADM_ACENTO"], height=4).pack(fill="x")
+        tk.Label(self.root, text=self.t("admin_notice"), bg=p["ADM_AVISO"], fg=p["ADM_AVISO_TXT"],
+                 font=self.f(10, True), anchor="w", padx=22, pady=6).pack(fill="x")
+
+    def _marco_admin(self, activo):
+        """Barra lateral a la izquierda (secciones del panel) y, a la derecha, el área de
+        contenido que se devuelve. `activo`: "aves" o "deteccion"."""
+        p = self.p
+        lateral = tk.Frame(self.contenido, bg=p["ADM_SIDE"], width=232)
+        lateral.pack(side="left", fill="y")
+        lateral.pack_propagate(False)
+        tk.Frame(lateral, bg=p["ADM_SIDE"], height=18).pack()
+
+        def opcion(texto, clave, destino):
+            elegido = clave == activo
+            fondo = p["ADM_SIDE_ACT"] if elegido else p["ADM_SIDE"]
+            fila = tk.Frame(lateral, bg=fondo, cursor="hand2")
+            fila.pack(fill="x", pady=1)
+            tk.Frame(fila, bg=p["ADM_ACENTO"] if elegido else fondo, width=4).pack(side="left", fill="y")
+            etiqueta = tk.Label(fila, text=texto, bg=fondo, fg=p["ADM_TXT"] if elegido else p["ADM_SUB"],
+                                font=self.f(11, True), anchor="w", padx=16, pady=12, cursor="hand2")
+            etiqueta.pack(side="left", fill="x", expand=True)
+            for w in (fila, etiqueta):
+                w.bind("<Button-1>", lambda e: self.ir(destino))
+                if not elegido:                     # efecto al pasar el mouse
+                    w.bind("<Enter>", lambda e: (fila.configure(bg=p["ADM_SIDE_ACT"]),
+                                                 etiqueta.configure(bg=p["ADM_SIDE_ACT"])))
+                    w.bind("<Leave>", lambda e: (fila.configure(bg=fondo), etiqueta.configure(bg=fondo)))
+            etiqueta._voz = self._limpiar_voz(texto)
+
+        opcion(self.t("admin_menu_birds"), "aves", "admin_aves")
+        opcion(self.t("admin_menu_detection"), "deteccion", "admin_avanzada")
+        # Abajo: quién inició sesión
+        pie = tk.Frame(lateral, bg=p["ADM_SIDE"], padx=18, pady=16)
+        pie.pack(side="bottom", fill="x")
+        tk.Label(pie, text=self.t("admin_session"), bg=p["ADM_SIDE"], fg=p["ADM_SUB"],
+                 font=self.f(9)).pack(anchor="w")
+        tk.Label(pie, text=f"👤  {ADMIN_USER}", bg=p["ADM_SIDE"], fg=p["ADM_TXT"],
+                 font=self.f(11, True)).pack(anchor="w")
+
+        area = tk.Frame(self.contenido, bg=p["BG"])
+        area.pack(side="left", fill="both", expand=True)
+        return area
+
+    def _titulo_admin(self, parent, titulo, subtitulo=None, migas=None):
+        """Título de una página del panel, con "migas de pan" opcionales
+        (por ejemplo: Aves registradas › Cisne de cuello negro)."""
+        p = self.p
+        if migas:
+            fila = tk.Frame(parent, bg=p["BG"])
+            fila.pack(anchor="w", pady=(0, 4))
+            for i, (texto, destino) in enumerate(migas):
+                if i:
+                    tk.Label(fila, text="›", bg=p["BG"], fg=p["MUTED"], font=self.f(10)).pack(side="left", padx=6)
+                l = tk.Label(fila, text=texto, bg=p["BG"], fg=p["ACCENT"] if destino else p["MUTED"],
+                             font=self.f(10, True), cursor="hand2" if destino else "")
+                l.pack(side="left")
+                if destino:
+                    l.bind("<Button-1>", lambda e, d=destino: self.ir(d))
+        tk.Label(parent, text=titulo, bg=p["BG"], fg=p["TITULO"], font=self.f(22, titulo=True)).pack(anchor="w")
+        if subtitulo:
+            tk.Label(parent, text=subtitulo, bg=p["BG"], fg=p["MUTED"], font=self.f(10)).pack(anchor="w", pady=(2, 0))
+
+    # =================================================================
+    # Acceso
+    # =================================================================
     def vista_admin_login(self):
+        """Tarjeta de acceso centrada, con el mismo encabezado gris del panel."""
         p = self.p
         caja = tk.Frame(self.contenido, bg=p["SURFACE"], highlightthickness=1,
-                        highlightbackground=p["BORDER"], padx=44, pady=32)
+                        highlightbackground=p["BORDER"], padx=44, pady=30)
         caja.place(relx=0.5, rely=0.45, anchor="center")
-        tk.Label(caja, text="🔒  " + self.t("admin_title"), bg=p["SURFACE"], fg=p["TEXT"],
-                 font=self.f(16, titulo=True)).pack(pady=(0, 16))
+        tk.Label(caja, text="🔒", bg=p["ADM_ACENTO"], fg="#FFFFFF", font=self.f(20, True), width=3
+                 ).pack(pady=(0, 12), ipady=6)
+        tk.Label(caja, text=self.t("admin_title"), bg=p["SURFACE"], fg=p["TITULO"],
+                 font=self.f(18, titulo=True)).pack()
+        tk.Label(caja, text=self.t("admin_login_note"), bg=p["SURFACE"], fg=p["MUTED"],
+                 font=self.f(10), wraplength=300, justify="center").pack(pady=(4, 18))
         tk.Label(caja, text=self.t("user"), bg=p["SURFACE"], fg=p["MUTED"],
-                 font=self.f(10)).pack(anchor="w")
-        e_user = ttk.Entry(caja, width=30)
+                 font=self.f(10, True)).pack(anchor="w")
+        e_user = ttk.Entry(caja, width=32)
         e_user.pack(pady=(2, 10))
         tk.Label(caja, text=self.t("password"), bg=p["SURFACE"], fg=p["MUTED"],
-                 font=self.f(10)).pack(anchor="w")
-        e_pass = ttk.Entry(caja, width=30, show="•")       # la contraseña no se ve al escribir
-        e_pass.pack(pady=(2, 16))
+                 font=self.f(10, True)).pack(anchor="w")
+        e_pass = ttk.Entry(caja, width=32, show="•")       # la contraseña no se ve al escribir
+        e_pass.pack(pady=(2, 18))
 
         def ingresar(_=None):
             # Credenciales provisorias de Config.py (pendiente: validar contra PostgreSQL)
@@ -68,24 +170,61 @@ class VistaAdmin:
         e_user.focus_set()
 
     # =================================================================
-    # Lista de aves
+    # Lista de aves (tabla)
     # =================================================================
     def vista_admin_aves(self):
-        """Grilla con todas las aves; bajo el nombre dice si está activa o inactiva."""
+        """Tabla con todas las aves (activas e inactivas): foto, nombre, estado, si sus
+        textos fueron editados y el botón Editar. Distinta a propósito de las tarjetas
+        que ve el visitante."""
         p = self.p
+        area = self._marco_admin("aves")
+        cont = self._scroll(area)
+        pagina = tk.Frame(cont.interior, bg=p["BG"], padx=28, pady=22)
+        pagina.pack(fill="both", expand=True)
+        self._titulo_admin(pagina, self.t("admin_birds"), self.t("admin_birds_sub").format(n=len(AVES)))
 
-        def crear(parent, ave, w, h):
-            sub = self.t("active") if ave["estado"] == ESTADO_ACTIVA else self.t("inactive")
-            return self.tarjeta_ave(parent, ave, w, h, lambda a=ave: self.ir("admin_edit", a), sub=sub)
+        tabla = tk.Frame(pagina, bg=p["SURFACE"], highlightthickness=1, highlightbackground=p["BORDER"])
+        tabla.pack(fill="x", pady=(18, 0))
+        anchos = (86, 0, 150, 150, 120)                    # columnas: foto, ave, estado, textos, botón
 
-        extra, _ = self._pagina_con_grilla(AVES, crear, self.t("admin_birds").upper(),
-                                           self.t("detection_help"))
-        fila = tk.Frame(extra, bg=p["BG"])
-        fila.pack(fill="x", pady=(14, 0))
-        self.boton(fila, "⚙  " + self.t("server_and_det"), lambda: self.ir("admin_avanzada"), "primario",
-                   tam=10).pack(side="left")
-        self.boton(fila, self.t("exit_admin"), lambda: self.ir("config"), "suave",
-                   tam=10).pack(side="left", padx=8)
+        def columnas(fila):
+            for i, ancho in enumerate(anchos):
+                fila.columnconfigure(i, minsize=ancho, weight=1 if ancho == 0 else 0)
+
+        encabezado = tk.Frame(tabla, bg=p["HOVER"], padx=12, pady=8)
+        encabezado.pack(fill="x")
+        columnas(encabezado)
+        for col, texto in ((1, self.t("col_bird")), (2, self.t("col_status")), (3, self.t("col_texts"))):
+            tk.Label(encabezado, text=texto, bg=p["HOVER"], fg=p["MUTED"], font=self.f(9, True)
+                     ).grid(row=0, column=col, sticky="w")
+
+        for k, ave in enumerate(AVES):
+            if k:
+                tk.Frame(tabla, bg=p["BORDER"], height=1).pack(fill="x")
+            fila = tk.Frame(tabla, bg=p["SURFACE"], padx=12, pady=8)
+            fila.pack(fill="x")
+            columnas(fila)
+            foto = self.foto(ave["imagen"], 72, 52)
+            miniatura = tk.Label(fila, image=foto, bg=p["SURFACE"]) if foto else tk.Label(
+                fila, text="🖼", bg=p["PLACEHOLDER"], width=8, height=3)
+            miniatura.image = foto
+            miniatura.grid(row=0, column=0, sticky="w")
+            nombres = tk.Frame(fila, bg=p["SURFACE"])
+            nombres.grid(row=0, column=1, sticky="w")
+            tk.Label(nombres, text=ave["nombre"], bg=p["SURFACE"], fg=p["TITULO"],
+                     font=self.f(12, True)).pack(anchor="w")
+            tk.Label(nombres, text=ave["cientifico"], bg=p["SURFACE"], fg=p["MUTED"],
+                     font=self.f(9, italic=True)).pack(anchor="w")
+            activa = ave["estado"] == ESTADO_ACTIVA
+            tk.Label(fila, text=("●  " + self.t("active")) if activa else ("○  " + self.t("inactive")),
+                     bg=p["OK"] if activa else p["PLACEHOLDER"], fg=p["ON_OK"] if activa else p["MUTED"],
+                     font=self.f(9, True), padx=10, pady=3).grid(row=0, column=2, sticky="w")
+            editado = any(ave["textos"][lang].get("editado") for lang in Textos.IDIOMAS)
+            tk.Label(fila, text=("✎  " + self.t("texts_edited")) if editado else self.t("texts_original"),
+                     bg=p["SURFACE"], fg=p["ADM_ACENTO"] if editado else p["MUTED"],
+                     font=self.f(10, True)).grid(row=0, column=3, sticky="w")
+            self.boton(fila, self.t("edit_btn"), lambda a=ave: self.ir("admin_edit", a), "primario",
+                       tam=10, padx=14, pady=6).grid(row=0, column=4, sticky="e")
 
     # =================================================================
     # Conexión con el servidor
@@ -94,9 +233,16 @@ class VistaAdmin:
         """Solo para el personal: IP del PC servidor (base de datos y video en vivo) y,
         más abajo, la detección que corre en el servidor (cámara, umbral y votos)."""
         p = self.p
-        caja = self.caja_config("🖧  " + self.t("server_conn"))
-        tk.Label(caja, text=self.t("detection_help"), bg=p["SURFACE"], fg=p["MUTED"],
-                 font=self.f(10)).pack(anchor="w")
+        area = self._marco_admin("deteccion")
+        cont = self._scroll(area)
+        pagina = tk.Frame(cont.interior, bg=p["BG"], padx=28, pady=22)
+        pagina.pack(fill="both", expand=True)
+        self._titulo_admin(pagina, self.t("server_and_det"), self.t("detection_help"))
+        caja = tk.Frame(pagina, bg=p["SURFACE"], highlightthickness=1, highlightbackground=p["BORDER"],
+                        padx=28, pady=22)
+        caja.pack(fill="x", pady=(18, 0))
+        tk.Label(caja, text="🖧  " + self.t("server_conn"), bg=p["SURFACE"], fg=p["TEXT"],
+                 font=self.f(16, titulo=True)).pack(anchor="w", pady=(0, 6))
 
         self.etiqueta(caja, self.t("server_ip"))
         self.v_ip = tk.StringVar(value=Ajustes.ip_servidor())
@@ -118,9 +264,7 @@ class VistaAdmin:
         self.boton(fila, self.t("server_test"), self.probar_servidor, "suave",
                    tam=11).pack(side="right", padx=8)
 
-        self._caja_deteccion(caja.master)
-        self.boton(caja.master, self.t("back"), lambda: self.ir("admin_aves"), "suave",
-                   tam=10).pack(anchor="w", pady=(14, 0))
+        self._caja_deteccion(pagina)
         entrada.focus_set()
 
     # ---------- Detección (corre en el PC servidor) ----------
@@ -365,14 +509,15 @@ class VistaAdmin:
         """Edición de un ave en los dos idiomas. Guarda de verdad en PostgreSQL
         (tabla ave_texto + ave) y solo dice "guardado" si la base lo confirmó."""
         p, ave = self.p, self.ave_actual
-        cont = self._scroll()
-        c = tk.Frame(cont.interior, bg=p["BG"], padx=28, pady=20)
+        area = self._marco_admin("aves")
+        cont = self._scroll(area)
+        cabecera = tk.Frame(cont.interior, bg=p["BG"], padx=28, pady=18)
+        cabecera.pack(fill="x")
+        self._titulo_admin(cabecera, f"{self.t('admin_edit_title')}: {ave['nombre']}",
+                           migas=[(self.t("admin_menu_birds").split("  ")[-1], "admin_aves"), (ave["nombre"], None)])
+        c = tk.Frame(cont.interior, bg=p["BG"], padx=28, pady=6)
         c.pack(fill="both", expand=True)
         c.columnconfigure(1, weight=1)
-        self.boton(c, self.t("back"), lambda: self.ir("admin_aves"), "suave",
-                   tam=10).grid(row=0, column=0, sticky="w")
-        tk.Label(c, text=f"{self.t('editing')} {ave['nombre']}", bg=p["BG"], fg=p["TEXT"],
-                 font=self.f(16, titulo=True)).grid(row=0, column=1, sticky="w", pady=(0, 12), padx=(20, 0))
 
         # ---- izquierda: vista previa, botón Editar/Guardar, estado, imagen y audio ----
         izq = tk.Frame(c, bg=p["BG"])

@@ -19,6 +19,9 @@ CARPETA_SONIDOS = os.path.join(BASE_DIR, "Style", "Sound")      # cantos de las 
 CARPETA_VOZ = os.path.join(BASE_DIR, "Style", "Voz")            # voces de Kokoro TTS (.wav)
 CARPETA_FUENTES = os.path.join(BASE_DIR, "Style", "Fonts")      # Montserrat .ttf (opcional)
 RUTA_LOGO = os.path.join(BASE_DIR, "Style", "Brand", "logo_colbun.png")
+# Foto de fondo de la portada del inicio (paisaje del humedal). Si no existe, se usa
+# la foto de un ave.
+RUTA_PORTADA = os.path.join(BASE_DIR, "Style", "Brand", "portada_humedal.jpg")
 
 # ---------- Avistamientos (llegan desde el PC servidor por la base de datos) ----------
 # Cada cuántos segundos la app revisa si llegaron avistamientos nuevos

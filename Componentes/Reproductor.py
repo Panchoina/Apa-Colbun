@@ -39,7 +39,11 @@ class Reproductor:
 
     NIVELES = 5
 
-    def __init__(self, parent, ruta_audio, fuente=None, on_play=None, textos=None, paleta=None):
+    def __init__(self, parent, ruta_audio, fuente=None, on_play=None, textos=None, paleta=None,
+                 compacto=False):
+        # compacto=True: todo en UNA fila (título, reproducir, barra y volumen), como en el
+        # diseño Canva de la ficha del ave. False: el diseño original en tres filas.
+        self.compacto = compacto
         self.parent = parent
         self.ruta_audio = ruta_audio
         self.fuente = fuente
@@ -76,8 +80,14 @@ class Reproductor:
         self.contenedor.pack(fill=tk.X)
         self.contenedor.bind("<Destroy>", self._al_destruir)
 
-        tk.Label(self.contenedor, text="🐦  " + self.tx("hear", "Hear its call"), bg=p["SURFACE"],
-                 fg=p["TEXT"], font=self.f(12, True)).pack(anchor="w", pady=(0, 8))
+        lado = tk.LEFT if self.compacto else tk.TOP     # en compacto, todo va en una fila
+        titulo = tk.Label(self.contenedor, text=("🐦 " if self.compacto else "🐦  ") + self.tx("hear", "Hear its call"),
+                          bg=p["SURFACE"], fg=p.get("TITULO", p["TEXT"]), font=self.f(12, True),
+                          wraplength=90 if self.compacto else 0, justify="left")
+        if self.compacto:
+            titulo.pack(side=lado, padx=(0, 12))
+        else:
+            titulo.pack(anchor="w", pady=(0, 8))
 
         if not self.ruta_audio or not os.path.isfile(self.ruta_audio):
             tk.Label(self.contenedor, text=self.tx("nosound", "No sound available for this bird yet."),
@@ -99,7 +109,7 @@ class Reproductor:
             return
 
         fila = tk.Frame(self.contenedor, bg=p["SURFACE"])
-        fila.pack(fill=tk.X)
+        fila.pack(side=lado, fill=tk.X, expand=self.compacto)
 
         # Botón redondo grande de reproducir / pausa
         self.boton = tk.Canvas(fila, width=68, height=68, bg=p["SURFACE"], highlightthickness=0,
@@ -112,7 +122,8 @@ class Reproductor:
 
         centro = tk.Frame(fila, bg=p["SURFACE"])
         centro.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(14, 0))
-        self.barra = tk.Canvas(centro, height=30, bg=p["SURFACE"], highlightthickness=0, cursor="hand2")
+        self.barra = tk.Canvas(centro, height=30, bg=p["SURFACE"], highlightthickness=0, cursor="hand2",
+                               width=120 if self.compacto else 380)
         self.barra.pack(fill=tk.X)
         self.barra.bind("<Configure>", lambda e: self._pintar_barra())
         self.barra.bind("<ButtonPress-1>", self._barra_presionada)
@@ -129,7 +140,10 @@ class Reproductor:
 
         # Volumen: altavoz + 5 barritas
         vol = tk.Frame(self.contenedor, bg=p["SURFACE"])
-        vol.pack(fill=tk.X, pady=(12, 0))
+        if self.compacto:
+            vol.pack(side=lado, padx=(14, 0))
+        else:
+            vol.pack(fill=tk.X, pady=(12, 0))
         self.boton_mute = tk.Button(vol, text="🔊", command=self.silenciar, bg=p["HOVER"], fg=p["TEXT"],
                                     relief="flat", bd=0, cursor="hand2", font=self.f(14), padx=10, pady=4,
                                     activebackground=p["PLACEHOLDER"])
@@ -140,8 +154,9 @@ class Reproductor:
         self.barritas._voz = self.tx("volume", "Volume")
         self.barritas.bind("<Button-1>", self._barritas_click)
         self.barritas.bind("<B1-Motion>", self._barritas_click)
-        tk.Label(vol, text=self.tx("volume", "Volume"), bg=p["SURFACE"], fg=p["MUTED"],
-                 font=self.f(10)).pack(side=tk.LEFT, padx=(12, 0))
+        if not self.compacto:                           # en compacto no cabe la palabra "Volumen"
+            tk.Label(vol, text=self.tx("volume", "Volume"), bg=p["SURFACE"], fg=p["MUTED"],
+                     font=self.f(10)).pack(side=tk.LEFT, padx=(12, 0))
 
         self._pintar_boton()
         self._pintar_barritas()

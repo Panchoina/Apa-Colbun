@@ -23,6 +23,7 @@ ES = {
 
     # ---------- Inicio ----------
     "hero_title": "CONOCE LAS AVES DE ANGOSTURA",
+    "hero_title_2": "Conoce las aves de Angostura",
     "hero_sub": "Toca un ave para escuchar su canto, descubrir sus secretos y responder una trivia rápida.",
     "seen_today": "● Vista hoy",
     "species_today": "especies avistadas hoy",
@@ -71,6 +72,9 @@ ES = {
     "passport_title": "Tu pasaporte del humedal",
     "passport_hint": "Acierta {n} de 5 preguntas en la trivia de cada ave para ganar su sello.",
     "passport_done": "¡Completaste el pasaporte! Eres un experto del humedal. 🏆",
+    "passport_card": "Pasaporte del humedal",
+    "passport_sub": "sellos",
+    "passport_go": "Completa tu recorrido",
     "new_visitor": "↺  Nuevo visitante",
     "stamp_title": "SELLO",
     "stamp_won": "¡Ganaste un sello para tu pasaporte!",
@@ -105,6 +109,9 @@ ES = {
 
     # ---------- Configuración ----------
     "settings_title": "Configuración",
+    "settings_sub": "Ajusta la app para que sea cómoda para ti",
+    "text_size_d": "Agranda las letras para leer mejor.",
+    "theme_d": "Claro para el día, oscuro para descansar la vista.",
     "accessibility": "Accesibilidad",
     "appearance": "Apariencia",
     "language": "Idioma",
@@ -151,6 +158,26 @@ ES = {
         "enero", "febrero", "marzo", "abril", "mayo", "junio", "julio", "agosto", "septiembre", "octubre",
         "noviembre", "diciembre",
     ],
+
+    # ---------- Administrador: marco del panel ----------
+    "admin_header": "Panel del personal",
+    "admin_header_sub": "Parque Angostura · Colbún",
+    "admin_badge": "MODO ADMINISTRADOR",
+    "admin_notice": "🔒  Solo personal autorizado · Los visitantes no ven esta sección",
+    "admin_back_app": "⎋  Volver a la app",
+    "admin_menu_birds": "🐦  Aves registradas",
+    "admin_menu_detection": "⚙  Servidor y detección",
+    "admin_session": "Sesión iniciada como",
+    "admin_birds_sub": "{n} especies · Toca \"Editar\" para cambiar textos, foto, sonido o estado",
+    "col_bird": "AVE",
+    "col_status": "ESTADO",
+    "col_texts": "TEXTOS",
+    "texts_edited": "Editados",
+    "texts_original": "Originales",
+    "edit_btn": "Editar  ›",
+    "admin_login_note": "Ingresa con tu usuario del personal del Parque Angostura.",
+    "admin_edit_title": "Editar ave",
+    "detection_title": "Configuración de detección",
 
     # ---------- Administrador: acceso ----------
     "admin_title": "Acceso del personal",

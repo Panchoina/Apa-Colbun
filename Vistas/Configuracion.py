@@ -1,15 +1,19 @@
 # =====================================================================
 # Vistas/Configuracion.py — pantallas de configuración del visitante.
 #
-# Contiene: el menú de configuración, las pantallas de accesibilidad y apariencia,
-# los controles reutilizables (caja, selector, interruptor) y los botones de idioma
-# y voz del encabezado.
+# Contiene (diseño Figma): una sola página con 6 tarjetas (idioma, tamaño del texto,
+# narrador, alto contraste, tema y subtítulos), los botones de idioma y voz del
+# encabezado y cambiar_config(), que aplica cualquier cambio.
 # Es una parte de la clase PanelAves (Interfaz.py): sus métodos usan `self`
 # para acceder a la ventana, los colores (self.p), los textos (self.t) y el resto.
 # =====================================================================
 import tkinter as tk
 
+from PIL import ImageTk
+
+import Estilo
 import Idiomas
+from Componentes import Efectos
 from Negocio.Aves import aplicar_idioma_catalogo
 
 
@@ -36,111 +40,103 @@ class VistaConfiguracion:
         else:
             self.narrador.callar()
 
-    # ---------- Menú principal de Configuración ----------
+    # ---------- Página de Configuración (diseño Figma) ----------
     def vista_config(self):
+        """Una sola página con 6 tarjetas: idioma, tamaño del texto, narrador, alto contraste,
+        tema y subtítulos. Abajo, "Restablecer valores" y el acceso del personal."""
         p = self.p
         cont = self._scroll()
-        pagina = tk.Frame(cont.interior, bg=p["BG"], padx=28, pady=24)
+        pagina = tk.Frame(cont.interior, bg=p["BG"], padx=32, pady=20)
         pagina.pack(fill="both", expand=True)
-        tk.Label(pagina, text=self.t("settings_title"), bg=p["BG"], fg=p["TEXT"],
-                 font=self.f(22, titulo=True)).pack(anchor="w", pady=(0, 18))
-        opciones = [("👁  " + self.t("accessibility"), "config_accesibilidad"),
-                    ("🎨  " + self.t("appearance"), "config_apariencia")]
-        for texto, destino in opciones:
-            self.boton(pagina, texto, lambda d=destino: self.ir(d), "primario", tam=14,
-                       anchor="w", pady=18).pack(fill="x", pady=7)
-        # Acceso del personal: pequeño y abajo a la derecha, para que el visitante no lo confunda
-        self.boton(pagina, "🔒  " + self.t("admin_panel"), lambda: self.ir("admin_login"), "suave",
-                   tam=10).pack(anchor="e", pady=(30, 0))
+        tk.Label(pagina, text=self.t("settings_title"), bg=p["BG"], fg=p["TITULO"],
+                 font=self.f(26, titulo=True)).pack(anchor="w")
+        tk.Label(pagina, text=self.t("settings_sub"), bg=p["BG"], fg=p["MUTED"],
+                 font=self.f(11, True)).pack(anchor="w", pady=(0, 10))
 
-    # ---------- Controles reutilizables ----------
-    def caja_config(self, titulo):
-        """Página con botón Volver y una caja blanca con título. Devuelve la caja."""
+        cambiar = self.cambiar_config
+        escalas = (("1.0", "A", 10), ("1.25", "A", 13), ("1.5", "A", 16))
+        tarjetas = [
+            (p["C1"], "🌐", self.t("language"), self.t("lang_d"),
+             lambda f, bg: self.segmentado(f, self.v_lang, tuple(Idiomas.NOMBRES.items()), cambiar, bg)),
+            (p["C2"], "Aa", self.t("text_size"), self.t("text_size_d"),
+             lambda f, bg: self._tamanos(f, escalas, bg)),
+            (p["C3"], "🔊", self.t("narration"), self.t("narration_d"),
+             lambda f, bg: self._fila_con(f, bg, self.interruptor_movil(f, self.v_narrar, cambiar, bg),
+                                          self.pildora(f, self.t("test_voice"),
+                                                       lambda: self.hablar(self.t("test_voice_text"), True),
+                                                       p["HOVER"], p["TITULO"], bg, tam=10, padx=12, pady=6))),
+            (Estilo.AMARILLO, "◐", self.t("contrast"), self.t("contrast_d"),
+             lambda f, bg: self.interruptor_movil(f, self.v_contraste, cambiar, bg)),
+            (p["ACCENT"], "☾", self.t("theme"), self.t("theme_note") if self.contraste else self.t("theme_d"),
+             lambda f, bg: self.segmentado(f, self.v_tema, (("claro", "☀ " + self.t("light")),
+                                                            ("oscuro", "☾ " + self.t("dark"))), cambiar, bg)),
+            (Estilo.GRIS, "CC", self.t("subtitles"), self.t("subtitles_d"),
+             lambda f, bg: self.interruptor_movil(f, self.v_subs, cambiar, bg)),
+        ]
+        grilla = tk.Frame(pagina, bg=p["BG"])
+        grilla.pack(fill="x")
+        total = max(780, self.app.winfo_width() - 14 - 64)
+        ins = int(24 * 0.3) + 2
+        ancho = (total - 2 * 14) // 3 - 16 - 2 * ins      # interior de cada tarjeta (sin sombra ni bordes)
+        for k, (color, icono, titulo, desc, control) in enumerate(tarjetas):
+            marco, caja = self.tarjeta_redonda(grilla, radio=24, pad=(18, 16), ancho=ancho, alto=204)
+            marco.grid(row=k // 3, column=k % 3, padx=(0, 14) if k % 3 < 2 else 0, pady=(0, 6), sticky="w")
+            circulo = tk.Canvas(caja, width=50, height=50, bg=p["SURFACE"], highlightthickness=0)
+            foto = ImageTk.PhotoImage(Efectos.circulo(50, color))
+            circulo._foto = foto
+            circulo.create_image(25, 25, image=foto)
+            circulo.create_text(25, 25, text=icono, fill="#FFFFFF", font=(self.fuentes["texto"], 15, "bold"))
+            circulo.pack(anchor="w")
+            tk.Label(caja, text=titulo, bg=p["SURFACE"], fg=p["TITULO"], font=self.f(14, True)
+                     ).pack(anchor="w", pady=(8, 0))
+            tk.Label(caja, text=desc, bg=p["SURFACE"], fg=p["MUTED"], font=self.f(9), wraplength=ancho - 40,
+                     justify="left").pack(anchor="w")
+            control(caja, p["SURFACE"]).pack(side="bottom", anchor="w")
+
+        pie = tk.Frame(pagina, bg=p["BG"])
+        pie.pack(fill="x", pady=(14, 0))
+        self.pildora(pie, "↺  " + self.t("reset"), self.restablecer, p["HOVER"], p["TITULO"], p["BG"], tam=11,
+                     padx=18, pady=9).pack(side="left")
+        # Acceso del personal: pequeño y abajo a la derecha, para que el visitante no lo confunda
+        acceso = tk.Label(pie, text="🔒  " + self.t("admin_panel"), bg=p["BG"], fg=p["MUTED"],
+                          font=self.f(10, True), cursor="hand2")
+        acceso.pack(side="right")
+        acceso.bind("<Button-1>", lambda e: self.ir("admin_login"))
+
+    def _fila_con(self, parent, fondo, *widgets):
+        """Pone varios controles uno al lado del otro (por ejemplo, interruptor + botón)."""
+        fila = tk.Frame(parent, bg=fondo)
+        for w in widgets:
+            w.pack(in_=fila, side="left", padx=(0, 10))
+            tk.Misc.tkraise(w, fila)              # que quede delante del marco (Canvas.lift es otra cosa)
+        return fila
+
+    def _tamanos(self, parent, escalas, fondo):
+        """Tres "A" de distinto tamaño para elegir el tamaño del texto."""
         p = self.p
-        cont = self._scroll()
-        pagina = tk.Frame(cont.interior, bg=p["BG"], padx=28, pady=20)
-        pagina.pack(fill="both", expand=True)
-        self.boton(pagina, self.t("back"), lambda: self.ir("config"), "suave",
-                   tam=10).pack(anchor="w", pady=(0, 14))
-        caja = tk.Frame(pagina, bg=p["SURFACE"], highlightthickness=1,
-                        highlightbackground=p["BORDER"], padx=28, pady=22)
-        caja.pack(fill="x")
-        tk.Label(caja, text=titulo, bg=p["SURFACE"], fg=p["TEXT"],
-                 font=self.f(16, titulo=True)).pack(anchor="w", pady=(0, 10))
-        return caja
+        fila = tk.Frame(parent, bg=fondo)
+        for valor, letra, tam in escalas:
+            elegido = self.v_escala.get() == valor
+            self.pildora(fila, letra, lambda v=valor: (self.v_escala.set(v), self.cambiar_config()),
+                         p["ACCENT"] if elegido else p["HOVER"], p["ON_ACCENT"] if elegido else p["TITULO"],
+                         fondo, tam=tam, padx=14, pady=4).pack(side="left", padx=(0, 6))
+        return fila
 
     def etiqueta(self, caja, texto):
-        """Subtítulo gris dentro de una caja de configuración."""
+        """Subtítulo gris dentro de una caja (lo usa el panel de detección)."""
         tk.Label(caja, text=texto, bg=self.p["SURFACE"], fg=self.p["MUTED"],
                  font=self.f(11, True)).pack(anchor="w", pady=(14, 6))
 
-    def selector(self, parent, variable, opciones, comando):
-        """Botones de opción grandes (para pantalla táctil)."""
-        p = self.p
-        fila = tk.Frame(parent, bg=p["SURFACE"])
-        fila.pack(anchor="w")
-        for valor, texto in opciones:
-            sel = variable.get() == valor          # la opción elegida se pinta azul
-            self.boton(fila, texto, lambda v=valor: (variable.set(v), comando()),
-                       "primario" if sel else "suave", tam=11).pack(side="left", padx=(0, 8))
-
-    def interruptor(self, parent, texto, variable, comando, descripcion=None):
-        """Fila con título, descripción opcional y un botón SÍ/NO a la derecha."""
-        p = self.p
-        fila = tk.Frame(parent, bg=p["SURFACE"])
-        fila.pack(fill="x", pady=10)
-        textos = tk.Frame(fila, bg=p["SURFACE"])
-        textos.pack(side="left", fill="x", expand=True)
-        tk.Label(textos, text=texto, bg=p["SURFACE"], fg=p["TEXT"], font=self.f(12, True),
-                 anchor="w").pack(anchor="w")
-        if descripcion:
-            tk.Label(textos, text=descripcion, bg=p["SURFACE"], fg=p["MUTED"], font=self.f(10),
-                     anchor="w", justify="left", wraplength=480).pack(anchor="w")
-        activo = variable.get()
-
-        def alternar():
-            variable.set(not variable.get())
-            comando()
-
-        self.boton(fila, self.t("on") if activo else self.t("off"), alternar,
-                   "primario" if activo else "suave", tam=11, width=6).pack(side="right")
-
-    # ---------- Pantallas de configuración ----------
+    # Las antiguas pantallas de Accesibilidad / Apariencia / Idioma ahora son parte de la
+    # misma página (se dejan los nombres por si algún botón todavía navega a ellas)
     def vista_config_accesibilidad(self):
-        """Idioma, tamaño del texto, alto contraste, narrador y subtítulos."""
-        caja = self.caja_config("👁  " + self.t("accessibility"))
-        self.etiqueta(caja, "🌐  " + self.t("lang_note"))
-        self.selector(caja, self.v_lang, tuple(Idiomas.NOMBRES.items()), self.cambiar_config)
-        self.etiqueta(caja, self.t("text_size"))
-        self.selector(caja, self.v_escala,
-                      (("1.0", self.t("normal")), ("1.25", self.t("large")), ("1.5", self.t("xlarge"))),
-                      self.cambiar_config)
-        self.interruptor(caja, self.t("contrast"), self.v_contraste, self.cambiar_config,
-                         self.t("contrast_d"))
-        self.interruptor(caja, self.t("narration"), self.v_narrar, self.cambiar_config,
-                         self.t("narration_d"))
-        self.boton(caja, self.t("test_voice"), lambda: self.hablar(self.t("test_voice_text"), True),
-                   "suave", tam=10).pack(anchor="w", pady=(0, 6))
-        self.interruptor(caja, self.t("subtitles"), self.v_subs, self.cambiar_config,
-                         self.t("subtitles_d"))
+        self.vista_config()
 
     def vista_config_apariencia(self):
-        """Tema claro u oscuro y botón para volver a los valores iniciales."""
-        caja = self.caja_config("🎨  " + self.t("appearance"))
-        self.etiqueta(caja, self.t("theme"))
-        self.selector(caja, self.v_tema,
-                      (("claro", "☀  " + self.t("light")), ("oscuro", "🌙  " + self.t("dark"))),
-                      self.cambiar_config)
-        if self.contraste:
-            tk.Label(caja, text=self.t("theme_note"), bg=self.p["SURFACE"], fg=self.p["MUTED"],
-                     font=self.f(10)).pack(anchor="w", pady=(10, 0))
-        self.boton(caja, self.t("reset"), self.restablecer, "suave", tam=10).pack(anchor="e", pady=(20, 0))
+        self.vista_config()
 
     def vista_config_idioma(self):
-        """Pantalla solo de idioma. Hoy no tiene botón en el menú (el idioma está en
-        Accesibilidad y en el botón 🌐), pero se deja disponible: self.ir("config_idioma")."""
-        caja = self.caja_config("🌐  " + self.t("language"))
-        self.selector(caja, self.v_lang, tuple(Idiomas.NOMBRES.items()), self.cambiar_config)
+        self.vista_config()
 
     # ---------- Aplicar los cambios ----------
     def cambiar_config(self):

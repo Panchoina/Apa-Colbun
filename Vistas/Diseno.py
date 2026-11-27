@@ -9,6 +9,7 @@
 # Es una parte de la clase PanelAves (Interfaz.py): sus métodos usan `self`
 # para acceder a la ventana, los colores (self.p), los textos (self.t) y el resto.
 # =====================================================================
+import math
 import os
 import tkinter as tk
 import tkinter.font as tkfont
@@ -19,7 +20,6 @@ import Estilo
 from Config import BASE_DIR, CARPETA_IMAGENES, RUTA_LOGO
 from Componentes import Efectos
 from Componentes.Widgets import GrillaResponsive
-from Negocio.Aves import AVES
 
 
 # Tamaño máximo de las cachés de imágenes (al superarlo se vacían)
@@ -28,7 +28,9 @@ MAX_ORIGINALES = 30         # fotos originales decodificadas
 ALTO_LOGO = 46              # alto del logo de Colbún en el encabezado (px)
 RADIO_TARJETA = 14          # esquinas redondeadas de las tarjetas (px)
 MARGEN_TARJETA = 8          # espacio alrededor de cada tarjeta para su sombra (px)
-PASO_HERO_MS = 120          # velocidad del movimiento de la foto de portada
+PASO_HERO_MS = 33           # cada cuánto se mueve la foto de portada (~30 cuadros por segundo)
+VIAJE_HERO_S = 9            # segundos que tarda la foto en ir de un lado al otro
+EXTRA_HERO = 0.22           # la foto es un 22 % más ancha que la portada (lo que se desliza)
 
 
 class Diseno:
@@ -140,20 +142,63 @@ class Diseno:
     # Encabezado
     # =================================================================
     def _cargar_logo(self):
-        """Logo de Colbún escalado a ALTO_LOGO (se carga una sola vez)."""
-        if self._logo is None and os.path.isfile(RUTA_LOGO):
+        """Logo de Colbún según el manual de marca (1.4.4, fondos sólidos o fotográficos):
+        - normal y oscuro: espiral a color con el texto en blanco;
+        - alto contraste: versión a una tinta, todo en blanco.
+        Se carga una vez por versión."""
+        version = "una_tinta" if self.contraste else "color"
+        if not isinstance(self._logo, dict):
+            self._logo = {}
+        if version not in self._logo and os.path.isfile(RUTA_LOGO):
             try:
-                im = Image.open(RUTA_LOGO).convert("RGBA")
-                im = im.resize((int(im.width * ALTO_LOGO / im.height), ALTO_LOGO), Image.LANCZOS)
-                self._logo = ImageTk.PhotoImage(im)
+                if version == "una_tinta":
+                    img = Efectos.logo_una_tinta(RUTA_LOGO, ALTO_LOGO)
+                else:
+                    img = Efectos.logo_para_fondo_oscuro(RUTA_LOGO, ALTO_LOGO)
+                self._logo[version] = ImageTk.PhotoImage(img)
             except Exception as error:
                 print(f"[AVISO] No se pudo cargar el logo: {error}")
-        return self._logo
+        return self._logo.get(version)
+
+    def pildora(self, parent, texto, comando, color, color_texto, fondo, tam=11, padx=18, pady=9,
+                borde=None, degradado=None, voz=None):
+        """Botón con forma de píldora (bordes redondos suaves), dibujado en un Canvas.
+        `fondo`: color de lo que hay detrás. `borde`: solo contorno (sin relleno).
+        `degradado`: (color_a, color_b) para un relleno con degradado horizontal."""
+        fuente = self.f(tam, True)
+        medida = self._fuente(fuente)
+        ancho = medida.measure(texto) + 2 * padx
+        alto = medida.metrics("linespace") + 2 * pady
+        c = tk.Canvas(parent, width=ancho, height=alto, bg=fondo, highlightthickness=0, bd=0, cursor="hand2")
+        hover = Estilo.hover_de(color)
+
+        def imagen(col):
+            if degradado:
+                a, b = degradado if col == color else (Estilo.hover_de(degradado[0]), Estilo.hover_de(degradado[1]))
+                return Efectos.pildora_degradado(ancho, alto, a, b)
+            if borde:                                   # contorno: píldora del borde con el fondo adentro
+                exterior = Efectos.pildora(ancho, alto, borde)
+                interior = Efectos.pildora(ancho - 4, alto - 4, col)
+                im = exterior.copy()
+                im.paste(interior, (2, 2), interior)
+                return im
+            return Efectos.pildora(ancho, alto, col)
+
+        fotos = [ImageTk.PhotoImage(imagen(color)), ImageTk.PhotoImage(imagen(hover))]
+        c._fotos = fotos                                # que Python no las borre de memoria
+        fig = c.create_image(0, 0, anchor="nw", image=fotos[0])
+        c.create_text(ancho / 2, alto / 2, text=texto, font=fuente, fill=color_texto)
+        c.bind("<Enter>", lambda e: c.itemconfig(fig, image=fotos[1]))
+        c.bind("<Leave>", lambda e: c.itemconfig(fig, image=fotos[0]))
+        c.bind("<Button-1>", lambda e: comando())
+        c._voz = voz or self._limpiar_voz(texto)        # lo que dice el narrador
+        return c
 
     def header(self):
-        """Barra superior: menú a la izquierda; voz, idioma y logo a la derecha."""
+        """Menú superior azul oscuro (diseño Canva): píldoras de navegación a la izquierda;
+        idioma, voz y logo de Colbún a la derecha."""
         p = self.p
-        h = tk.Frame(self.root, bg=p["SURFACE"], padx=18, pady=10)
+        h = tk.Frame(self.root, bg=p["NAV"], padx=18, pady=10)
         h.pack(fill="x")
         # Qué botón del menú se marca como activo (la ficha y la trivia cuentan como Inicio)
         if self.vista in ("ave", "trivia"):
@@ -164,38 +209,38 @@ class Diseno:
             activo = self.vista
 
         # Menú. Con la ventana angosta (modo compacto) solo se muestran los íconos.
-        nav = tk.Frame(h, bg=p["SURFACE"])
+        nav = tk.Frame(h, bg=p["NAV"])
         nav.pack(side="left")
-        for icono, clave, destino in (("⌂", "nav_home", "inicio"), ("🐦", "nav_today", "historial"),
-                                      ("📹", "nav_live", "camara"), ("⚙", "nav_settings", "config")):
+        # (La cámara en vivo no está en el menú: su ventana se abre sola al iniciar la app)
+        for icono, clave, destino in (("⌂", "nav_home", "inicio"), ("🔭", "nav_today", "historial"),
+                                      ("⚙", "nav_settings", "config")):
             texto = icono if self._compacto else f"{icono}  {self.t(clave)}"
-            estilo = "primario" if destino == activo else "fantasma"
-            # La cámara en vivo no es una pantalla: abre su propia ventana
-            comando = self.abrir_camara if destino == "camara" else (lambda d=destino: self.ir(d))
-            self.boton(nav, texto, comando, estilo, tam=11,
-                       padx=14 if self._compacto else 18).pack(side="left", padx=3)
+            elegido = destino == activo
+            comando = lambda d=destino: self.ir(d)
+            self.pildora(nav, texto, comando, p["NAV_ACT"] if elegido else p["NAV"],
+                         "#000000" if elegido and self.contraste else p["NAV_TXT"], p["NAV"],
+                         tam=11, padx=14 if self._compacto else 18).pack(side="left", padx=2)
 
         # Derecha (según el manual de marca el logo va arriba a la derecha)
-        der = tk.Frame(h, bg=p["SURFACE"])
+        der = tk.Frame(h, bg=p["NAV"])
         der.pack(side="right")
         logo = self._cargar_logo()
-        marco_logo = tk.Frame(der, bg="#FFFFFF", padx=8, pady=4)   # fondo blanco: el logo es gris
-        marco_logo.pack(side="right", padx=(14, 0))
         if logo:
-            etiqueta = tk.Label(marco_logo, image=logo, bg="#FFFFFF")
+            etiqueta = tk.Label(der, image=logo, bg=p["NAV"])
             etiqueta.image = logo
-            etiqueta.pack()
+            etiqueta.pack(side="right", padx=(16, 0))
         else:
-            tk.Label(marco_logo, text="Colbún", bg="#FFFFFF", fg=Estilo.GRIS,
-                     font=self.f(16, titulo=True)).pack()
-        # Botones de voz e idioma (en modo compacto, "🔊 Voz: Sí" queda como "🔊 Voz")
+            tk.Label(der, text="Colbún", bg=p["NAV"], fg=p["NAV_TXT"],
+                     font=self.f(16, titulo=True)).pack(side="right", padx=(16, 0))
+        # Botones de voz e idioma: píldoras de contorno (en modo compacto, "🔊 Voz: Sí" -> "🔊 Voz")
         voz = self.t("voice_on") if self.narrar else self.t("voice_off")
         if self._compacto:
             voz = voz.split(":")[0]
-        self.boton(der, voz, self.alternar_voz, "primario" if self.narrar else "suave",
-                   tam=10).pack(side="right")
-        self.boton(der, "🌐 " + self.t("lang_btn"), self.alternar_idioma, "suave",
-                   tam=10).pack(side="right", padx=(0, 8))
+        self.pildora(der, voz, self.alternar_voz, p["NAV_ACT"] if self.narrar else p["NAV"],
+                     p["NAV_TXT"], p["NAV"], tam=10, padx=14, pady=7,
+                     borde=None if self.narrar else p["NAV_ACT"]).pack(side="right")
+        self.pildora(der, "🌐 " + self.t("lang_btn"), self.alternar_idioma, p["NAV"], p["NAV_TXT"],
+                     p["NAV"], tam=10, padx=14, pady=7, borde=p["NAV_ACT"]).pack(side="right", padx=(0, 8))
 
     def franja(self):
         """Franja decorativa bajo el encabezado: tres tercios con los colores de la marca."""
@@ -288,12 +333,13 @@ class Diseno:
             c.tag_lower(fondo)                      # el degradado va detrás de todo
         return c
 
-    def _fondo_hero_foto(self, c, real, ancho, alto):
-        """Foto de fondo un 12 % más ancha que la banda, que se desliza lento de lado
-        a lado (efecto "Ken Burns"). Las esquinas van redondeadas."""
+    def _fondo_hero_foto(self, c, real, ancho, alto, ola=False):
+        """Foto de fondo más ancha que la banda (EXTRA_HERO), que se desliza lento de lado
+        a lado (efecto "Ken Burns"). Esquinas redondeadas, o con `ola=True` el borde de
+        abajo ondulado como agua (portada del inicio, diseño Canva)."""
         p = self.p
-        extra = int(ancho * 0.12)
-        clave = ("hero", real, ancho, alto, p["BG"])
+        extra = int(ancho * EXTRA_HERO)
+        clave = ("hero", real, ancho, alto, p["BG"], ola)
         if clave not in self._degradados:
             if len(self._degradados) > 12:
                 self._degradados.clear()
@@ -302,32 +348,36 @@ class Diseno:
             im = Efectos.oscurecer_para_texto(im, 0.78)
             self._degradados[clave] = im            # se guarda la imagen de Pillow (sin redondear)
         base = self._degradados[clave]
-        # Se preparan los cuadros de la animación: ventanas de `ancho` px que recorren la foto.
-        # Con 24 posiciones y un cuadro cada 120 ms el movimiento es lento y casi imperceptible.
-        mascara = Efectos.mascara_redondeada(ancho, alto, 18)
-        fondo_pag = Image.new("RGB", (ancho, alto), Efectos._hex(p["BG"]))
-        cuadros = []
-        for i in range(24):
-            x = int(extra * i / 23)
-            recorte = base.crop((x, 0, x + ancho, alto))
-            cuadro = fondo_pag.copy()
-            cuadro.paste(recorte, (0, 0), mascara)
-            cuadros.append(ImageTk.PhotoImage(cuadro))
-        c._cuadros = cuadros                        # que Python no los borre de memoria
-        img = c.create_image(0, 0, anchor="nw", image=cuadros[0])
-        c.tag_lower(img)
+        # Una sola foto (más ancha que la banda) que se mueve PIXEL A PIXEL con c.coords:
+        # así el movimiento es fluido (~30 cuadros por segundo) y no hay que preparar
+        # decenas de imágenes. Encima va una capa fija con el color de la página donde la
+        # foto no debe verse (esquinas redondeadas o la ola), así el borde no se mueve.
+        foto = ImageTk.PhotoImage(base)
+        mascara = Efectos.mascara_ola(ancho, alto) if ola else Efectos.mascara_redondeada(ancho, alto, 18)
+        tapa = Image.new("RGBA", (ancho, alto), Efectos._hex(p["BG"]) + (255,))
+        tapa.putalpha(ImageOps.invert(mascara))        # opaca afuera de la forma, transparente adentro
+        tapa = ImageTk.PhotoImage(tapa)
+        c._cuadros = (foto, tapa)                      # que Python no las borre de memoria
+        img = c.create_image(0, 0, anchor="nw", image=foto)
+        borde = c.create_image(0, 0, anchor="nw", image=tapa)
+        c.tag_lower(borde)
+        c.tag_lower(img)                               # orden: foto, borde fijo y encima el resto
 
-        # Ida y vuelta: 0 → 23 → 0 → …
-        estado = {"i": 0, "dir": 1}
+        # Vaivén suave: la posición sigue una curva coseno (frena en los extremos y
+        # cambia de sentido sin saltos). Un viaje completo dura VIAJE_HERO_S segundos.
+        pasos_viaje = max(1, int(VIAJE_HERO_S * 1000 / PASO_HERO_MS))
+        estado = {"i": 0, "x": 0}
 
         def paso():
             try:
                 if not c.winfo_exists():
                     return
-                estado["i"] += estado["dir"]
-                if estado["i"] in (0, len(cuadros) - 1):
-                    estado["dir"] *= -1
-                c.itemconfig(img, image=cuadros[estado["i"]])
+                estado["i"] += 1
+                fase = (estado["i"] % (2 * pasos_viaje)) / pasos_viaje      # 0 → 2
+                x = round(extra * (1 - math.cos(math.pi * fase)) / 2)
+                if x != estado["x"]:                   # solo se redibuja si cambió de pixel
+                    c.move(img, estado["x"] - x, 0)
+                    estado["x"] = x
                 self.app.after(PASO_HERO_MS, paso)  # en la ventana principal (ver Efectos.animar)
             except tk.TclError:
                 pass
@@ -335,13 +385,103 @@ class Diseno:
         self.app.after(PASO_HERO_MS, paso)
 
     def medalla(self, c, cx, cy, r, tags=()):
-        """Medalla del pasaporte: círculo naranja con borde blanco y una estrella."""
+        """Medalla del pasaporte: círculo naranja con borde blanco y un ave en vuelo."""
         p = self.p
-        foto = ImageTk.PhotoImage(Efectos.circulo(2 * r, p["CTA"], "#FFFFFF", 3))
+        foto = ImageTk.PhotoImage(Efectos.medalla_ave(2 * r, p["CTA"]))
         c._medalla = foto                           # que Python no la borre de memoria
         c.create_image(cx, cy, image=foto, tags=tags)
-        c.create_text(cx, cy, text="★", fill="#FFFFFF", font=(self.fuentes["texto"], int(r * 1.05), "bold"),
-                      tags=tags)
+
+    # =================================================================
+    # Piezas del diseño Figma (tarjetas redondeadas, chips, interruptores)
+    # =================================================================
+    def tarjeta_redonda(self, parent, color=None, radio=22, pad=(26, 22), fondo=None, borde=None,
+                        ancho=None, alto=None):
+        """Tarjeta con esquinas redondeadas y sombra suave que se ajusta a su contenido.
+        Devuelve (canvas, interior): se empaqueta el canvas y se agregan widgets al interior.
+        Con `ancho`/`alto` el interior tiene tamaño fijo (por ejemplo, tarjetas de una grilla)."""
+        p = self.p
+        color = color or p["SURFACE"]
+        fondo = fondo or p["BG"]
+        m = 8                                           # margen para la sombra
+        ins = int(radio * 0.3) + 2                      # el interior no tapa las esquinas redondeadas
+        c = tk.Canvas(parent, bg=fondo, highlightthickness=0, bd=0)
+        fig = c.create_image(0, 0, anchor="nw")
+        interior = tk.Frame(c, bg=color, padx=pad[0], pady=pad[1])
+        if ancho and alto:
+            interior.configure(width=ancho, height=alto)
+            interior.pack_propagate(False)
+            interior.grid_propagate(False)
+        c.create_window(m + ins, m + ins, anchor="nw", window=interior)
+        estado = {"tam": None}
+
+        def ajustar(_=None):
+            w, h = interior.winfo_reqwidth() + 2 * ins, interior.winfo_reqheight() + 2 * ins
+            if (w, h) == estado["tam"] or w < 20:
+                return
+            estado["tam"] = (w, h)
+            foto = ImageTk.PhotoImage(Efectos.fondo_tarjeta(w, h, radio, color, borde or color, fondo, m))
+            c._foto = foto                              # que Python no la borre de memoria
+            c.itemconfig(fig, image=foto)
+            c.configure(width=w + 2 * m, height=h + 2 * m)
+
+        interior.bind("<Configure>", ajustar, add="+")
+        c.after_idle(ajustar)
+        return c, interior
+
+    def chip(self, parent, icono, texto, color, fondo=None, oscuro=False, tam=11):
+        """Píldora blanca (o oscura) con un círculo de color y un texto (datos del día)."""
+        p = self.p
+        fondo = fondo or p["BG"]
+        relleno = "#1F3246" if oscuro else p["SURFACE"]
+        fuente = self.f(tam, True)
+        alto = 46
+        ancho = self._fuente(fuente).measure(texto) + 76
+        c = tk.Canvas(parent, width=ancho, height=alto, bg=fondo, highlightthickness=0, bd=0)
+        pil = ImageTk.PhotoImage(Efectos.pildora(ancho, alto, relleno))
+        circ = ImageTk.PhotoImage(Efectos.circulo(32, color))
+        c._fotos = (pil, circ)
+        c.create_image(0, 0, anchor="nw", image=pil)
+        c.create_image(25, alto / 2, image=circ)
+        c.create_text(25, alto / 2, text=icono, fill="#FFFFFF", font=(self.fuentes["texto"], 12, "bold"))
+        c.create_text(50, alto / 2, anchor="w", text=texto, font=fuente,
+                      fill="#EAF2F7" if oscuro else p["TITULO"])
+        c._voz = self._limpiar_voz(texto)
+        return c
+
+    def interruptor_movil(self, parent, variable, comando, fondo):
+        """Interruptor tipo celular: verde con el círculo a la derecha si está activado."""
+        p = self.p
+        c = tk.Canvas(parent, width=64, height=34, bg=fondo, highlightthickness=0, bd=0, cursor="hand2")
+
+        def dibujar():
+            c.delete("all")
+            si = bool(variable.get())
+            pista = ImageTk.PhotoImage(Efectos.barra(64, 34, p["OK"] if si else p["PLACEHOLDER"]))
+            perilla = ImageTk.PhotoImage(Efectos.circulo(26, "#FFFFFF"))
+            c._fotos = (pista, perilla)
+            c.create_image(0, 0, anchor="nw", image=pista)
+            c.create_image(47 if si else 17, 17, image=perilla)
+
+        def alternar(_=None):
+            variable.set(not variable.get())
+            dibujar()
+            comando()
+
+        c.bind("<Button-1>", alternar)
+        c._voz = "on" if variable.get() else "off"
+        dibujar()
+        return c
+
+    def segmentado(self, parent, variable, opciones, comando, fondo, tam=10):
+        """Grupo de píldoras para elegir una opción (la elegida en azul)."""
+        p = self.p
+        fila = tk.Frame(parent, bg=fondo)
+        for valor, texto in opciones:
+            elegido = variable.get() == valor
+            self.pildora(fila, texto, lambda v=valor: (variable.set(v), comando()),
+                         p["ACCENT"] if elegido else p["HOVER"], p["ON_ACCENT"] if elegido else p["TITULO"],
+                         fondo, tam=tam, padx=14, pady=7).pack(side="left", padx=(0, 6))
+        return fila
 
     def _original(self, real):
         """Foto original ya decodificada (desde la caché si se cargó antes)."""
@@ -414,7 +554,10 @@ class Diseno:
             alto_linea = fuente.metrics("linespace")
             bloques.append((self._lineas(texto, fuente, w - 28, maxlin), spec, color, y, alto_linea))
             y += alto_linea * maxlin + 4
-        total = h + y + 10                          # foto + textos + margen inferior
+        # Pie de la tarjeta (diseño Canva): píldora "Vista hoy" a la izquierda y medalla
+        # del pasaporte a la derecha (gris si todavía no se gana el sello)
+        alto_pie = 40
+        total = h + y + alto_pie                    # foto + textos + pie
 
         # 2) Fondo (tarjeta + sombra) en sus dos versiones: normal y elevada
         claves = [(w, total, RADIO_TARJETA, p["SURFACE"], b, p["BG"], m, elev)
@@ -437,24 +580,25 @@ class Diseno:
             c.create_rectangle(m + 1, m + 1, m + w - 1, m + h, fill=p["PLACEHOLDER"], outline="",
                                tags="cuerpo")
             c.create_text(m + w / 2, m + h / 2, text="🖼", font=self.f(28), fill=p["MUTED"], tags="cuerpo")
-        if badge:                                   # etiqueta verde sobre la foto ("Vista hoy")
-            tid = c.create_text(m + 20, m + 14, anchor="nw", text=badge, font=self.f(9, True),
-                                fill=p["ON_OK"], tags="cuerpo")
-            x1, y1, x2, y2 = c.bbox(tid)
-            rect = c.create_rectangle(m + 11, m + 10, x2 + 9, y2 + 4, fill=p["OK"], outline="", tags="cuerpo")
-            c.tag_lower(rect, tid)
-        if sello:                                   # medalla del pasaporte (arriba a la derecha)
-            self.medalla(c, m + w - 24, m + 24, 16, tags="cuerpo")
         for lineas, spec, color, y0, alto_linea in bloques:
             for k, linea in enumerate(lineas):
                 c.create_text(m + 14, m + h + y0 + k * alto_linea, anchor="nw", text=linea, font=spec,
                               fill=color, tags="cuerpo")
-        # Pequeña línea de color de la marca bajo los textos (alterna entre tarjetas)
-        indice = AVES.index(ave) if ave in AVES else 0
-        color = (p["C1"], p["C2"], p["C3"])[indice % 3]
-        linea = ImageTk.PhotoImage(Efectos.barra(40, 4, color))
-        c._linea = linea                            # que Python no la borre de memoria
-        c.create_image(m + 14, m + total - 8, anchor="w", image=linea, tags="cuerpo")
+        # Pie: píldora verde con el texto (por ejemplo "Vista hoy") y medalla con un ave
+        y_pie = m + total - alto_pie / 2 - 2
+        figuras = c._figuras = []                   # imágenes del pie (que no se borren)
+        if badge:
+            fuente_pie = self.f(9, True)
+            ancho_txt = self._fuente(fuente_pie).measure(badge)
+            pill = ImageTk.PhotoImage(Efectos.pildora(ancho_txt + 22, 24, p["OK"]))
+            figuras.append(pill)
+            c.create_image(m + 12, y_pie, anchor="w", image=pill, tags="cuerpo")
+            c.create_text(m + 23, y_pie, anchor="w", text=badge, font=fuente_pie, fill=p["ON_OK"],
+                          tags="cuerpo")
+        medalla = ImageTk.PhotoImage(Efectos.medalla_ave(30, p["CTA"] if sello else p["PLACEHOLDER"],
+                                                         p["SURFACE"]))
+        figuras.append(medalla)
+        c.create_image(m + w - 24, y_pie, image=medalla, tags="cuerpo")
 
         # 4) Efecto al pasar el mouse: la tarjeta sube 3 px y su sombra crece
         estado = {"arriba": False}
@@ -496,8 +640,9 @@ class Diseno:
     def tarjeta_ave(self, parent, ave, w, h, comando, sub=None, badge=None, sello=False):
         """Tarjeta de un ave: nombre (2 líneas) y nombre científico o `sub` (1 línea)."""
         p = self.p
-        textos = [(ave["nombre"], self.f(13, True), p["TEXT"], 2),
-                  (sub or ave["cientifico"], self.f(9, italic=not sub), p["MUTED"], 1)]
+        textos = [(ave["nombre"], self.f(13, True), p["TITULO"], 2)]
+        if sub:                                     # por ejemplo "Activa / Inactiva" en el panel
+            textos.append((sub, self.f(9), p["MUTED"], 1))
         return self._tarjeta(parent, w, h, ave, comando, ave["imagen"], badge, textos, ave["nombre"],
                              sello=sello)
 
@@ -506,7 +651,7 @@ class Diseno:
         p = self.p
         ave, veces = item["ave"], item["veces"]
         badge = self.t("seen_once") if veces == 1 else self.t("seen_times").format(n=veces)
-        textos = [(ave["nombre"], self.f(13, True), p["TEXT"], 2),
+        textos = [(ave["nombre"], self.f(13, True), p["TITULO"], 2),
                   (f"🕒  {self.t('last_seen')} {self.hora(item['ultima'])}", self.f(10), p["MUTED"], 2)]
         if ave["dato"]:
             textos.append(("💡 " + ave["dato"], self.f(9), p["TEXT"], 3))
@@ -515,7 +660,8 @@ class Diseno:
         return self._tarjeta(parent, w, h, ave, lambda: self.ir("ave", ave), foto, badge, textos,
                              ave["nombre"], sello=ave["id"] in self.sellos)
 
-    def _pagina_con_grilla(self, items, crear, titulo, subtitulo, boton=None, minimo=210, foto=None):
+    def _pagina_con_grilla(self, items, crear, titulo, subtitulo, boton=None, minimo=210, foto=None,
+                           portada=None, max_cols=4):
         """Página desplazable: banda de título + grilla responsive. Devuelve (extra, grilla).
         `foto`: imagen de fondo para la banda de título (si no, degradado azul)."""
         p = self.p
@@ -523,11 +669,12 @@ class Diseno:
         cont = self._scroll()
         pagina = cont.interior
         # hero_box: banda de título · extra: espacio libre para la vista · grilla: tarjetas
+        # `portada(parent, ancho)`: banda de título propia a todo el ancho (sin márgenes)
         hero_box = tk.Frame(pagina, bg=p["BG"])
-        hero_box.pack(fill="x", padx=24, pady=(20, 0))
+        hero_box.pack(fill="x", padx=0 if portada else 24, pady=(0 if portada else 20, 0))
         extra = tk.Frame(pagina, bg=p["BG"])
         extra.pack(fill="x", padx=24)
-        grilla = GrillaResponsive(pagina, p["BG"], items, crear, minimo=minimo)
+        grilla = GrillaResponsive(pagina, p["BG"], items, crear, minimo=minimo, max_cols=max_cols)
         grilla.marco.pack(fill="x", padx=24, pady=(10, 24))
         estado = {"ancho": 0}
 
@@ -537,7 +684,10 @@ class Diseno:
                 estado["ancho"] = ancho
                 for hijo in hero_box.winfo_children():
                     hijo.destroy()
-                self.hero(hero_box, ancho - 48, titulo, subtitulo, boton, foto).pack()
+                if portada:
+                    portada(hero_box, ancho).pack()
+                else:
+                    self.hero(hero_box, ancho - 48, titulo, subtitulo, boton, foto).pack()
             self._tarjetas_creadas = 0
             grilla.ajustar(ancho)
 

@@ -3,8 +3,8 @@
 #
 # Cada visitante colecciona "sellos": al acertar al menos SELLO_MIN_ACIERTOS
 # preguntas de la trivia de un ave, gana el sello de esa ave. En el inicio se ve
-# su avance (anillo + barra que se llena con animación) y cada tarjeta con sello
-# muestra una medalla. Con 5/5 cae confeti.
+# su avance en una tarjeta flotante sobre la portada (anillo + barra que se llena
+# con animación) y cada tarjeta con sello muestra su medalla naranja. Con 5/5 cae confeti.
 #
 # El pasaporte vive solo en memoria (no se guarda en la base de datos): como la app
 # es un kiosco compartido, se borra con el botón "Nuevo visitante" o solo, después
@@ -19,12 +19,10 @@ import tkinter as tk
 from PIL import ImageTk
 
 import Estilo
-from Config import INACTIVIDAD_REINICIO_S, SELLO_MIN_ACIERTOS
+from Config import INACTIVIDAD_REINICIO_S
 from Componentes import Efectos
 from Negocio.Aves import AVES, ESTADO_ACTIVA
 
-ALTO_FRANJA = 84            # alto de la franja del pasaporte en el inicio (px)
-MARGEN = 8                  # espacio para la sombra de la franja (px)
 REVISION_INACTIVIDAD_MS = 15000
 
 
@@ -75,74 +73,61 @@ class Pasaporte:
     # =================================================================
     # Franja del pasaporte (pantalla de inicio)
     # =================================================================
-    def franja_pasaporte(self, parent):
-        """Tarjeta con un anillo de progreso, título, ayuda, barra y botón "Nuevo visitante".
-        La barra y el anillo se llenan con una animación desde el valor que se vio la
-        última vez (así, al volver de una trivia ganada, se ve cómo avanza)."""
+    def pasaporte_en_portada(self, c, x0, y0, w, h):
+        """Tarjeta flotante del pasaporte sobre la portada del inicio (diseño Canva):
+        título, anillo grande con "3/8 sellos", "Completa tu recorrido" y una barra.
+        El anillo y la barra se llenan con una animación desde el valor que se vio la
+        última vez (al volver de una trivia ganada se ve cómo avanza)."""
         p = self.p
         n, total = self.progreso_pasaporte()
-        c = tk.Canvas(parent, height=ALTO_FRANJA + 2 * MARGEN, bg=p["BG"], highlightthickness=0, bd=0)
-        c.pack(fill="x", pady=(10, 0))
-        boton = self.boton(c, self.t("new_visitor"), self.reiniciar_pasaporte, "suave", tam=9,
-                           padx=12, pady=6)
-        ventana_boton = c.create_window(0, 0, window=boton, anchor="e", state="hidden")
-        desde = min(self._sellos_mostrados, total) / total
-        estado = {"frac": desde}
+        m = 14                                          # margen de la sombra de la tarjeta
+        fondo = ImageTk.PhotoImage(Efectos.tarjeta_flotante(w, h, 22, p["PANEL"], m))
+        figuras = {"fondo": fondo}
+        c._pasaporte = figuras                          # que Python no las borre de memoria
+        c.create_image(x0 - m, y0 - m, anchor="nw", image=fondo)
+        cx = x0 + w / 2
+        c.create_text(cx, y0 + 30, text=self.t("passport_card"), font=self.f(14, True), fill=p["TITULO"],
+                      width=w - 40, justify="center")
         completo = n >= total
+        nota = self.t("passport_done") if completo else self.t("passport_go")
+        c.create_text(cx, y0 + h - 64, text=nota, font=self.f(9, True), fill=p["MUTED"], width=w - 30,
+                      justify="center")
+        if self.sellos:                                 # borrar sellos para la próxima persona
+            c.create_text(cx, y0 + h - 16, text=self.t("new_visitor"), font=self.f(9, True),
+                              fill=p["ACCENT"], tags="nuevo")
+            c.tag_bind("nuevo", "<Button-1>", lambda e: self.reiniciar_pasaporte())
+            c.tag_bind("nuevo", "<Enter>", lambda e: c.configure(cursor="hand2"))
+            c.tag_bind("nuevo", "<Leave>", lambda e: c.configure(cursor=""))
+
+        desde = min(self._sellos_mostrados, total) / total
+        hasta = n / total
+        diam, ancho_barra, yb = 116, w - 56, y0 + h - 40
 
         def dibujar(frac):
-            ancho = c.winfo_width()
-            if ancho < 300:
-                return
-            c.delete("dib")
-            figuras = c._figuras = []               # imágenes de este cuadro (que no se borren)
-
-            def figura(pil, x, y, ancla="center"):
-                foto = ImageTk.PhotoImage(pil)
-                figuras.append(foto)
-                return c.create_image(x, y, anchor=ancla, image=foto, tags="dib")
-
-            w = ancho - 2 * MARGEN
-            # Fondo: tarjeta redondeada con sombra (en caché por tamaño)
-            clave = ("pasaporte", w, p["SURFACE"], p["BORDER"], p["BG"])
-            if clave not in self._imgs:
-                self._imgs[clave] = ImageTk.PhotoImage(Efectos.fondo_tarjeta(
-                    w, ALTO_FRANJA, 16, p["SURFACE"], p["BORDER"], p["BG"], MARGEN))
-            c.create_image(0, 0, anchor="nw", image=self._imgs[clave], tags="dib")
-            # Anillo de progreso (aro gris + arco verde que crece), con bordes suaves
-            cx, cy, r = MARGEN + 46, MARGEN + ALTO_FRANJA / 2, 27
-            figura(Efectos.anillo(2 * r + 8, 8, p["PLACEHOLDER"], p["OK"], round(frac, 3)), cx, cy)
-            c.create_text(cx, cy, text=f"{round(frac * total)}/{total}", font=self.f(12, True),
-                          fill=p["TEXT"], tags="dib")
-            # Título, ayuda y barra
-            x = cx + r + 22
-            c.create_text(x, MARGEN + 16, anchor="nw", text=self.t("passport_title"),
-                          font=self.f(13, True), fill=p["TEXT"], tags="dib")
-            ayuda = self.t("passport_done") if completo else self.t("passport_hint").format(
-                n=SELLO_MIN_ACIERTOS)
-            c.create_text(x, MARGEN + 40, anchor="nw", text=ayuda, font=self.f(10), fill=p["MUTED"],
-                          tags="dib", width=max(150, w - x - 190))
-            largo = max(60, w - x - 190)
-            yb = MARGEN + ALTO_FRANJA - 18
-            figura(Efectos.barra(int(largo), 10, p["PLACEHOLDER"]), x, yb, "w")
+            c.delete("pas")
+            anillo = ImageTk.PhotoImage(Efectos.anillo(diam, 12, p["PLACEHOLDER"], p["OK"], round(frac, 3)))
+            pista = ImageTk.PhotoImage(Efectos.barra(ancho_barra, 12, p["PLACEHOLDER"]))
+            figuras.update(anillo=anillo, pista=pista)
+            yc = y0 + 64 + diam / 2
+            c.create_image(cx, yc, image=anillo, tags="pas")
+            c.create_text(cx, yc - 8, text=f"{round(frac * total)}/{total}", font=self.f(24, True),
+                          fill=p["TITULO"], tags="pas")
+            c.create_text(cx, yc + 20, text=self.t("passport_sub"), font=self.f(9, True), fill=p["MUTED"],
+                          tags="pas")
+            c.create_image(x0 + 28, yb, anchor="w", image=pista, tags="pas")
             if frac > 0:
-                figura(Efectos.barra(max(10, int(largo * frac)), 10, p["OK"]), x, yb, "w")
-            # Botón "Nuevo visitante" a la derecha (solo si hay sellos que borrar)
-            c.coords(ventana_boton, MARGEN + w - 18, cy)
-            c.itemconfig(ventana_boton, state="normal" if self.sellos else "hidden")
-            c.tag_raise(ventana_boton)
+                lleno = ImageTk.PhotoImage(Efectos.barra(max(12, int(ancho_barra * frac)), 12, p["OK"]))
+                figuras["lleno"] = lleno
+                c.create_image(x0 + 28, yb, anchor="w", image=lleno, tags="pas")
 
-        c.bind("<Configure>", lambda e: dibujar(estado["frac"]))
-        hasta = n / total
+        dibujar(desde)
 
         def paso(t):
-            estado["frac"] = desde + (hasta - desde) * t
-            dibujar(estado["frac"])
+            dibujar(desde + (hasta - desde) * t)
 
-        if hasta != desde:                          # solo se anima si el avance cambió
+        if hasta != desde:                              # solo se anima si el avance cambió
             Efectos.animar(c, 24, 25, paso, retraso=350)
         self._sellos_mostrados = n
-        return c
 
     # =================================================================
     # Sello ganado (pantalla de resultado de la trivia)

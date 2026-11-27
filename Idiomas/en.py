@@ -23,6 +23,7 @@ EN = {
 
     # ---------- Inicio ----------
     "hero_title": "MEET THE BIRDS OF ANGOSTURA",
+    "hero_title_2": "Meet the birds of Angostura",
     "hero_sub": "Tap a bird to hear its song, discover its secrets and take a quick quiz.",
     "seen_today": "● Seen today",
     "species_today": "species spotted today",
@@ -74,6 +75,9 @@ EN = {
     "passport_title": "Your wetland passport",
     "passport_hint": "Get {n} out of 5 right in each bird's quiz to earn its stamp.",
     "passport_done": "Passport complete! You are a wetland expert. 🏆",
+    "passport_card": "Wetland passport",
+    "passport_sub": "stamps",
+    "passport_go": "Complete your journey",
     "new_visitor": "↺  New visitor",
     "stamp_title": "STAMP",
     "stamp_won": "You earned a stamp for your passport!",
@@ -108,6 +112,9 @@ EN = {
 
     # ---------- Configuración ----------
     "settings_title": "Settings",
+    "settings_sub": "Adjust the app so it is comfortable for you",
+    "text_size_d": "Make the letters bigger to read more easily.",
+    "theme_d": "Light for the day, dark to rest your eyes.",
     "accessibility": "Accessibility",
     "appearance": "Appearance",
     "language": "Language",
@@ -154,6 +161,26 @@ EN = {
         "January", "February", "March", "April", "May", "June", "July", "August", "September", "October",
         "November", "December",
     ],
+
+    # ---------- Administrador: marco del panel ----------
+    "admin_header": "Staff panel",
+    "admin_header_sub": "Angostura Park · Colbún",
+    "admin_badge": "ADMIN MODE",
+    "admin_notice": "🔒  Authorized staff only · Visitors cannot see this section",
+    "admin_back_app": "⎋  Back to the app",
+    "admin_menu_birds": "🐦  Registered birds",
+    "admin_menu_detection": "⚙  Server and detection",
+    "admin_session": "Signed in as",
+    "admin_birds_sub": "{n} species · Tap \"Edit\" to change texts, photo, sound or status",
+    "col_bird": "BIRD",
+    "col_status": "STATUS",
+    "col_texts": "TEXTS",
+    "texts_edited": "Edited",
+    "texts_original": "Original",
+    "edit_btn": "Edit  ›",
+    "admin_login_note": "Sign in with your Angostura Park staff account.",
+    "admin_edit_title": "Edit bird",
+    "detection_title": "Detection settings",
 
     # ---------- Administrador: acceso ----------
     "admin_title": "Staff access",

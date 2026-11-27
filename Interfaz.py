@@ -182,6 +182,8 @@ class PanelAves(Diseno, Narracion, Pasaporte, VistaInicio, VistaDetalle, VistaTr
         self.app.after(600, self._precargar)            # fotos y sonidos en segundo plano
         self.app.after(5000, self._vigilar_catalogo)    # ediciones hechas desde otro PC
         self.app.after(15000, self._vigilar_inactividad)  # nuevo visitante tras un rato sin uso
+        # La ventana de la cámara en vivo se abre una sola vez, al iniciar (no hay botón en el menú)
+        self.app.after(1500, self.abrir_camara)
 
     def _precargar(self):
         """En segundo plano decodifica las fotos y la duración de los sonidos de las aves:
@@ -251,10 +253,11 @@ class PanelAves(Diseno, Narracion, Pasaporte, VistaInicio, VistaDetalle, VistaTr
     # =================================================================
     # Desplazamiento (scroll) suave
     # =================================================================
-    def _scroll(self):
-        """Crea el contenedor con scroll de la vista actual y lo devuelve."""
+    def _scroll(self, parent=None):
+        """Crea el contenedor con scroll de la vista actual (dentro de `parent`, o del
+        contenido de la pantalla) y lo devuelve."""
         p = self.p
-        cont = Desplazable(self.contenido, p["BG"], Estilo.mezclar(p["BORDER"], p["MUTED"], 0.35),
+        cont = Desplazable(parent or self.contenido, p["BG"], Estilo.mezclar(p["BORDER"], p["MUTED"], 0.35),
                            p["ACCENT"])
         cont.pack(fill="both", expand=True)
         self._desplazable = cont
@@ -332,8 +335,13 @@ class PanelAves(Diseno, Narracion, Pasaporte, VistaInicio, VistaDetalle, VistaTr
         self._compacto = self.app.winfo_width() < ANCHO_COMPACTO or self.escala > 1.25
         viejo = self.root
         self.root = tk.Frame(self.app, bg=self.p["BG"])   # se arma sin mostrarse (sin parpadeos)
-        self.header()
-        self.franja()
+        # El panel del personal tiene su propio encabezado (gris grafito + aviso naranja)
+        # para que nunca se confunda con la app del visitante
+        if self.vista.startswith("admin"):
+            self.header_admin()
+        else:
+            self.header()
+            self.franja()
         self.contenido = tk.Frame(self.root, bg=self.p["BG"])
         self.contenido.pack(fill="both", expand=True)
         self._desplazable = None

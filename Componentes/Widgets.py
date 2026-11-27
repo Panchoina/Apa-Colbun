@@ -154,8 +154,8 @@ class GrillaResponsive:
         util = max(300, ancho - self.margen)
         # Tantas columnas como quepan con el ancho mínimo (máximo max_cols)
         cols = max(1, min(self.max_cols, (util + self.gap) // (self.minimo + self.gap)))
-        # Ancho redondeado a múltiplos de 40 px: así pequeños cambios no rearman la grilla
-        w = ((util - self.gap * (cols - 1)) // cols // 40) * 40
+        # Ancho redondeado a múltiplos de 10 px: así pequeños cambios no rearman la grilla
+        w = ((util - self.gap * (cols - 1)) // cols // 10) * 10
         h = int(w * self.ratio)
         firma = (cols, w)
         if firma == self._firma:                    # mismo diseño que antes: no hay nada que hacer
