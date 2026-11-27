@@ -5,8 +5,9 @@
 # ventana principal sigue igual (se puede seguir navegando). Si ya está abierta,
 # el botón solo la trae al frente. Al cerrarla, el motor vuelve a analizar despacio.
 #
-# Contiene: abrir/cerrar la ventana, pintar el video (limpio, sin recuadros) y la
-# tarjeta no invasiva de "nuevo avistamiento".
+# Contiene: abrir/cerrar la ventana, pintar el video (limpio, sin recuadros), la
+# tarjeta no invasiva de "nuevo avistamiento", el desvanecimiento de los avisos
+# (se ven 10 s y se esfuman) y el botón oculto de pantalla completa (arriba a la derecha).
 # Es una parte de la clase PanelAves (Interfaz.py): sus métodos usan `self`
 # para acceder a la aplicación, los colores (self.p), los textos (self.t) y el resto.
 # =====================================================================
@@ -17,8 +18,6 @@ from PIL import Image, ImageDraw, ImageOps, ImageTk
 
 import Estilo
 from Config import ALTO_CAMARA, ANCHO_CAMARA
-from Componentes import Efectos
-from Negocio import Historial
 
 try:
     import cv2
@@ -55,36 +54,36 @@ def icono_tachado(tipo, tam, color, fondo, raya):
     d.line(r(4, 3, 28, 29), fill=fondo, width=int(7 * u))
     d.line(r(4, 3, 28, 29), fill=raya, width=int(3.2 * u))
     return im.resize((tam, tam), Image.LANCZOS)
+
+
 def icono_pantalla_completa(tam, salir=False):
-    """Botón cuadrado semitransparente con 4 esquinas blancas: hacia afuera (entrar a
-    pantalla completa) o hacia adentro (`salir=True`). Dibujado a 4x para bordes suaves."""
-    k = 4
-    lado = tam * k
+    """Botón cuadrado oscuro con 4 esquinas blancas: hacia afuera (entrar a pantalla
+    completa) o hacia adentro (`salir=True`). Dibujado a 4x para que los bordes queden suaves."""
+    lado = tam * 4
     im = Image.new("RGBA", (lado, lado), (0, 0, 0, 0))
     d = ImageDraw.Draw(im)
-    d.rounded_rectangle((0, 0, lado - 1, lado - 1), radius=lado // 4, fill=(6, 22, 34, 170))
+    d.rounded_rectangle((0, 0, lado - 1, lado - 1), radius=lado // 4, fill=(6, 22, 34, 200))
     u = lado / 32
     g = int(2.6 * u)                                # grosor de las líneas
     a, b, largo = 9 * u, 23 * u, 5 * u              # dónde van las esquinas y su largo
     for cx, sx in ((a, 1), (b, -1)):
         for cy, sy in ((a, 1), (b, -1)):
-            if salir:                               # esquinas hacia adentro
-                sx2, sy2 = -sx, -sy
-            else:
-                sx2, sy2 = sx, sy
-            d.line([(cx, cy), (cx + sx2 * largo, cy)], fill="#FFFFFF", width=g)
-            d.line([(cx, cy), (cx, cy + sy2 * largo)], fill="#FFFFFF", width=g)
+            if salir:                               # esquinas apuntando hacia adentro
+                sx, sy = -sx, -sy
+            d.line([(cx, cy), (cx + sx * largo, cy)], fill="#FFFFFF", width=g)
+            d.line([(cx, cy), (cx, cy + sy * largo)], fill="#FFFFFF", width=g)
+            if salir:
+                sx, sy = -sx, -sy
     return im.resize((tam, tam), Image.LANCZOS)
 
 
 REFRESCO_VIDEO_MS = 30                      # cada cuánto se revisa si hay un cuadro nuevo
-TARJETA_VISIBLE_MS = 8000                   # cuánto dura la tarjeta de "nuevo avistamiento"
-FONDO_CINE = "#0A1622"                      # fondo oscuro de la ventana (diseño Figma)
-RADIO_VIDEO = 22                            # esquinas redondeadas del video
-PILDORA_VISIBLE_S = 10                      # el aviso de conexión se ve 10 s...
-PILDORA_DESVANECE_S = 1.2                   # ...y luego se desvanece en este tiempo
-TAM_BOTON_FS = 44                           # botón oculto de pantalla completa (arriba a la derecha)
-ZONA_FS = 80                                # zona sensible: el botón aparece al pasar el mouse por aquí
+AVISO_VISIBLE_MS = 10000                    # la píldora y la tarjeta se ven 10 s...
+DESVANECER_MS = 1200                        # ...y luego se desvanecen en este tiempo
+PASOS_DESVANECER = 15                       # cuadros del desvanecimiento (~80 ms cada uno)
+TARJETA_VISIBLE_MS = AVISO_VISIBLE_MS       # cuánto dura la tarjeta de "nuevo avistamiento"
+TAM_BOTON_FS = 44                           # botón oculto de pantalla completa (px)
+ZONA_FS = 90                                # esquina sensible: el botón aparece al pasar por aquí
 
 
 class VistaEnVivo:
@@ -126,14 +125,8 @@ class VistaEnVivo:
 
     def cerrar_camara(self):
         """Cierra la ventana y deja al motor trabajando despacio en segundo plano."""
-        for nombre in ("_job_cam", "_job_tarjeta"):
-            job = getattr(self, nombre)
-            if job:
-                try:
-                    self.app.after_cancel(job)
-                except Exception:
-                    pass
-                setattr(self, nombre, None)
+        for nombre in ("_job_cam", "_job_tarjeta", "_job_pill", "_job_fade_pill", "_job_fade_tarjeta"):
+            self._cancelar_job_cam(nombre)
         self.motor.visible = False
         if self.camara_abierta():
             self._ventana_cam.destroy()
@@ -144,7 +137,18 @@ class VistaEnVivo:
         """Rearma la ventana con el idioma, tema y tamaño de texto actuales
         (se llama cuando el visitante cambia la configuración)."""
         if self.camara_abierta():
+            for nombre in ("_job_tarjeta", "_job_pill", "_job_fade_pill", "_job_fade_tarjeta"):
+                self._cancelar_job_cam(nombre)
             self._armar_camara()
+
+    def _cancelar_job_cam(self, nombre):
+        job = getattr(self, nombre, None)
+        if job:
+            try:
+                self.app.after_cancel(job)
+            except Exception:
+                pass
+        setattr(self, nombre, None)
 
     # =================================================================
     # Contenido de la ventana
@@ -154,201 +158,62 @@ class VistaEnVivo:
         for hijo in v.winfo_children():
             hijo.destroy()
         v.title(f"{self.t('nav_live')} · {self.t('app_title')}")
-        cine = "#000000" if self.contraste else FONDO_CINE      # fondo oscuro tipo cine (diseño Figma)
-        v.configure(bg=cine)
+        v.configure(bg=p["BG"])
 
         # Franja con los colores de la marca, igual que en la ventana principal
         franja = tk.Canvas(v, height=5, highlightthickness=0, bd=0, bg=p["SURFACE"])
         franja.pack(fill="x")
         franja.bind("<Configure>", lambda e: self._dibujar_franja(franja, e.width))
 
-        # ---------- Fila inferior: datos del día (chips oscuros) ----------
-        self._fila_chips = tk.Frame(v, bg=cine)
-        self._fila_chips.pack(side="bottom", fill="x", padx=24, pady=(0, 16))
-        self._chips_camara()
-
         # ---------- Recuadro del video ----------
-        # Las esquinas redondeadas, la píldora EN VIVO y la tarjeta de "nuevo avistamiento"
-        # se dibujan sobre cada cuadro del video (ver _decorar_cuadro): así tienen fondo
-        # transparente, cosa que un widget de Tkinter encima del video no puede tener.
-        self.lbl_video = tk.Label(v, bg=cine, fg="#C5CDD8", font=self.f(14), text=self.t("live_connecting"))
-        self.lbl_video.pack(fill="both", expand=True, padx=24, pady=(18, 14))
-        self.lbl_video.bind("<Button-1>", self._clic_video)
-        # Botón oculto de pantalla completa: solo aparece con el mouse en la esquina superior derecha
-        self.lbl_video.bind("<Motion>", self._mover_sobre_video)
-        self.lbl_video.bind("<Leave>", lambda e: self._mostrar_boton_fs(False))
-        self._boton_fs_visible = False
-        self._cuadro_tam = None                      # tamaño del último cuadro dibujado
+        marco = tk.Frame(v, bg=p["VIDEO"])
+        marco.pack(fill="both", expand=True, padx=12, pady=12)
+        self.lbl_video = tk.Label(marco, bg=p["VIDEO"], fg="#C5CDD8", font=self.f(14),
+                                  text=self.t("live_connecting"))
+        self.lbl_video.pack(fill="both", expand=True)
         self._foto_video, self._n_video = None, -1   # se repinta desde cero
-        self._cine = cine
-        self._pill_img = None                        # píldora EN VIVO ya dibujada (RGBA)
-        self._pill_estado = None
-        self._tarjeta_img = None                     # tarjeta de nuevo avistamiento (RGBA) o None
-        self._tarjeta_caja = None                    # dónde quedó dibujada (para cerrarla con un clic)
-        self.tarjeta_cam = True                      # la ventana está lista para mostrar avisos
+        self._rgb_video = None                       # último cuadro (para el color de los desvanecimientos)
+        self._marco_video = marco
 
-    def _poner_pildora(self, texto, colores, icono=None):
-        """Prepara la píldora EN VIVO / video grabado (solo si cambió el estado).
-        `icono`: None o (tipo, raya) para dibujar la cámara o el PC tachado a la izquierda."""
-        if (texto, colores, icono) == self._pill_estado:
-            return
-        self._pill_estado = (texto, colores, icono)
-        self._pill_desde = time.monotonic()          # se muestra 10 s y luego se desvanece
-        if not texto:
-            self._pill_img = None
-            return
-        # Se dibuja con Pillow: "▶" no existe en esa fuente, se usa "●"
-        texto = texto.replace("▶", "●")
-        if icono is None:
-            self._pill_img = Efectos.pildora_con_texto(texto, colores[0], colores[1], 16)
-            return
-        tipo, raya = icono
-        fuente = Efectos._fuente_pil(16)
-        lado = 24
-        ancho = int(fuente.getlength(texto)) + lado + 52
-        alto = 16 + 24
-        img = Efectos.pildora(ancho, alto, colores[0]).copy()
-        dibujo = icono_tachado(tipo, lado, colores[1], colores[0], raya)
-        img.alpha_composite(dibujo, (20, (alto - lado) // 2))
-        ImageDraw.Draw(img).text((20 + lado + 8, alto / 2), texto, font=fuente,
-                                 fill=Efectos._hex(colores[1]), anchor="lm")
-        self._pill_img = img
+        # "Píldora" arriba a la izquierda: EN VIVO o video grabado (y por qué)
+        self.pill_cam = tk.Label(marco, text="", bg=COLOR_EN_VIVO[0], fg=COLOR_EN_VIVO[1],
+                                 font=self.f(10, True), padx=12, pady=6, compound="left")
+        self.pill_cam.place(x=16, y=16)
+        self._pill_estado = None                     # solo se redibuja cuando cambia
+        self._iconos_pill = {}
+        self._pill_pil = None                        # ícono actual de la píldora (Pillow), para desvanecerlo
+        self._fade_pill = None                       # colores originales mientras se desvanece
+        self._fade_tarjeta = None
+        self._cam_foto_pil = None                    # foto de la tarjeta (Pillow), para desvanecerla
 
-    def _actualizar_pill(self, estado):
-        """Píldora según el origen del video:
-            connected  verde   EN VIVO
-            fallback   ámbar   cámara tachada: el servidor muestra su video grabado
-            local      rojo    PC tachado: sin servidor, video grabado de este PC
-            error      rojo    PC tachado: sin servidor y sin video local"""
-        if estado == "connected":
-            self._poner_pildora(self.t("live_on"), COLOR_EN_VIVO)
-        elif estado == "fallback":
-            self._poner_pildora(self.t("live_rec_cam"), COLOR_GRABADO, ("camara", COLOR_TACHADO))
-        elif estado in ("local", "error"):
-            texto = self.t("live_rec_local" if estado == "local" else "live_no_server")
-            self._poner_pildora(texto, COLOR_SIN_SERVIDOR, ("pc", COLOR_SIN_SERVIDOR[1]))
-        else:
-            self._poner_pildora(None, None)
+        # ---------- Tarjeta de "nuevo avistamiento" (abajo a la derecha, se oculta sola) ----------
+        t = self.tarjeta_cam = tk.Frame(marco, bg=p["SURFACE"], highlightthickness=2,
+                                        highlightbackground=p["C3"], cursor="hand2")
+        self.cam_foto = tk.Label(t, bg=p["PLACEHOLDER"])
+        self.cam_foto.pack(side="left")
+        textos = tk.Frame(t, bg=p["SURFACE"], padx=14)
+        textos.pack(side="left")
+        tk.Label(textos, text=self.t("new_sighting"), bg=p["SURFACE"], fg=p["MUTED"],
+                 font=self.f(9, True)).pack(anchor="w")
+        self.cam_nombre = tk.Label(textos, bg=p["SURFACE"], fg=p["TEXT"], font=self.f(14, True),
+                                   wraplength=220, justify="left")
+        self.cam_nombre.pack(anchor="w")
+        self.cam_hora = tk.Label(textos, bg=p["SURFACE"], fg=p["MUTED"], font=self.f(10))
+        self.cam_hora.pack(anchor="w")
+        # Tocar la tarjeta la cierra antes de tiempo
+        for w in (t, self.cam_foto, textos, *textos.winfo_children()):
+            w.bind("<Button-1>", lambda e: self._ocultar_tarjeta())
 
-    def _decorar_cuadro(self, img):
-        """Esquinas redondeadas + píldora + tarjeta, dibujadas sobre el cuadro del video."""
-        w, h = img.size
-        clave = (w, h, self._cine)
-        if getattr(self, "_mascara_video", (None,))[0] != clave:
-            mascara = ImageOps.invert(Efectos.mascara_redondeada(w, h, RADIO_VIDEO))
-            self._mascara_video = (clave, mascara, Image.new("RGB", (w, h), Efectos._hex(self._cine)))
-        _, mascara, fondo = self._mascara_video
-        img.paste(fondo, (0, 0), mascara)            # fuera de las esquinas: color de la ventana
-        pill = self._pill_visible()
-        if pill is not None:
-            img.paste(pill, (20, 20), pill)
-        self._cuadro_tam = (w, h)
-        if self._boton_fs_visible:
-            boton = self._icono_fs()
-            img.paste(boton, (w - TAM_BOTON_FS - 16, 16), boton)
-        self._tarjeta_caja = None
-        if self._tarjeta_img is not None:
-            tw, th = self._tarjeta_img.size
-            x, y = w - tw - 22, h - th - 22
-            img.paste(self._tarjeta_img, (x, y), self._tarjeta_img)
-            self._tarjeta_caja = (x, y, x + tw, y + th, w, h)
-        return img
-
-    def _pill_visible(self):
-        """La píldora de conexión se ve PILDORA_VISIBLE_S segundos y después se desvanece
-        en PILDORA_DESVANECE_S. Vuelve a aparecer si cambia el estado de la conexión."""
-        if self._pill_img is None:
-            return None
-        t = time.monotonic() - self._pill_desde - PILDORA_VISIBLE_S
-        if t <= 0:
-            return self._pill_img
-        if t >= PILDORA_DESVANECE_S:
-            return None
-        opacidad = 1 - t / PILDORA_DESVANECE_S
-        pill = self._pill_img.copy()
-        pill.putalpha(pill.getchannel("A").point(lambda a: int(a * opacidad)))
-        return pill
-
-    # ---------- Botón oculto de pantalla completa ----------
-    def _en_zona_fs(self, e):
-        """True si el mouse (o el toque) está en la esquina superior derecha del video."""
-        w, h = self._cuadro_tam or (self.lbl_video.winfo_width(), self.lbl_video.winfo_height())
-        dx = (self.lbl_video.winfo_width() - w) / 2
-        dy = (self.lbl_video.winfo_height() - h) / 2
-        x, y = e.x - dx, e.y - dy
-        return w - ZONA_FS <= x <= w and 0 <= y <= ZONA_FS
-
-    def _mover_sobre_video(self, e):
-        self._mostrar_boton_fs(self._en_zona_fs(e))
-
-    def _mostrar_boton_fs(self, si):
-        if si != self._boton_fs_visible:
-            self._boton_fs_visible = si
-            self._n_video = -1                       # se repinta con el próximo cuadro
-            try:
-                self.lbl_video.configure(cursor="hand2" if si else "")
-            except tk.TclError:
-                pass
-
-    def _icono_fs(self):
-        """Ícono del botón según el estado (entrar o salir de pantalla completa), en caché."""
-        salir = self._en_pantalla_completa()
-        if not hasattr(self, "_iconos_fs"):
-            self._iconos_fs = {}
-        if salir not in self._iconos_fs:
-            self._iconos_fs[salir] = icono_pantalla_completa(TAM_BOTON_FS, salir)
-        return self._iconos_fs[salir]
-
-    def _en_pantalla_completa(self):
-        try:
-            return self.camara_abierta() and bool(self._ventana_cam.attributes("-fullscreen"))
-        except tk.TclError:
-            return False
-
-    def alternar_pantalla_completa(self, valor=None):
-        """Pone la ventana de la cámara en pantalla completa (o la saca). Sin `valor`, alterna."""
-        if not self.camara_abierta():
-            return
-        if valor is None:
-            valor = not self._en_pantalla_completa()
-        self._ventana_cam.attributes("-fullscreen", valor)
-        self._n_video = -1                           # el ícono cambia en el próximo cuadro
-
-    def _clic_video(self, e):
-        """Clic en la esquina superior derecha: pantalla completa. Tocar la tarjeta de
-        nuevo avistamiento la cierra antes de tiempo."""
-        if self._en_zona_fs(e):
-            self.alternar_pantalla_completa()
-            return
-        caja = self._tarjeta_caja
-        if not caja:
-            return
-        x0, y0, x1, y1, w, h = caja
-        # El cuadro está centrado en el recuadro: se pasa el clic a coordenadas del cuadro
-        dx = (self.lbl_video.winfo_width() - w) / 2
-        dy = (self.lbl_video.winfo_height() - h) / 2
-        if x0 <= e.x - dx <= x1 and y0 <= e.y - dy <= y1:
-            self._ocultar_tarjeta()
-
-    def _chips_camara(self):
-        """Fila de chips oscuros bajo el video: avistamientos de hoy, especies, la más vista
-        y el atajo de pantalla completa. Se actualiza con cada avistamiento nuevo."""
-        fila = getattr(self, "_fila_chips", None)
-        if fila is None or not fila.winfo_exists():
-            return
-        cine = fila["bg"]
-        for hijo in fila.winfo_children():
-            hijo.destroy()
-        filas = Historial.obtener_avistamientos_hoy()
-        resumen = Historial.resumir_por_ave(filas)
-        datos = [("🔭", f"{len(filas)} {self.t('sightings')}", self.p["C3"]),
-                 ("🍃", f"{len(resumen)} {self.t('different_species')}", self.p["C2"])]
-        if resumen:
-            mas = self.ave_por_id(max(resumen, key=lambda r: r["veces"])["id_ave"])
-            if mas:
-                datos.append(("★", f"{self.t('most_seen')}: {mas['nombre']}", Estilo.AMARILLO))
-        for icono, texto, color in datos:
-            self.chip(fila, icono, texto, color, fondo=cine, oscuro=True, tam=10).pack(side="left", padx=(0, 10))
+        # ---------- Botón OCULTO de pantalla completa (arriba a la derecha) ----------
+        # No se ve: aparece solo cuando el mouse pasa por la esquina superior derecha del
+        # video. En pantalla táctil basta con tocar esa esquina.
+        self.boton_fs = tk.Label(marco, bd=0, highlightthickness=0, cursor="hand2", bg=p["VIDEO"])
+        self.boton_fs.bind("<Button-1>", lambda e: self.alternar_pantalla_completa())
+        self.boton_fs.bind("<Leave>", lambda e: self._mostrar_boton_fs(False))
+        self._boton_fs_visible = False
+        self.lbl_video.bind("<Motion>", lambda e: self._mostrar_boton_fs(self._en_zona_fs(e)))
+        self.lbl_video.bind("<Leave>", self._salir_del_video)
+        self.lbl_video.bind("<Button-1>", self._clic_video)
 
     def _dibujar_franja(self, c, ancho):
         p = self.p
@@ -377,7 +242,8 @@ class VistaEnVivo:
                 self.lbl_video.configure(text=self.t("no_cv"))
             elif rgb is not None and n != self._n_video:      # solo si llegó un cuadro nuevo
                 self._n_video = n
-                img = self._decorar_cuadro(Image.fromarray(rgb))
+                self._rgb_video = rgb
+                img = Image.fromarray(rgb)
                 foto = self._foto_video
                 if foto is not None and (foto.width(), foto.height()) == img.size:
                     foto.paste(img)                          # reutiliza la misma imagen de Tk
@@ -393,6 +259,53 @@ class VistaEnVivo:
         except tk.TclError:
             pass                                    # la ventana se cerró mientras tanto
 
+    def _actualizar_pill(self, estado):
+        """Píldora según el origen del video:
+            connected  verde   EN VIVO
+            fallback   ámbar   cámara tachada: el servidor muestra su video grabado
+            local      rojo    PC tachado: sin servidor, video grabado de este PC
+            error      rojo    PC tachado: sin servidor y sin video local"""
+        if estado == self._pill_estado:
+            return
+        self._pill_estado = estado
+        # Cambió el estado de la conexión: se vuelve a mostrar (y se reinicia el desvanecimiento)
+        self._cancelar_job_cam("_job_pill")
+        self._cancelar_job_cam("_job_fade_pill")
+        self._fade_pill = None
+        self._pill_pil = None
+        if estado == "connected":
+            self.pill_cam.configure(text=self.t("live_on"), image="",
+                                    bg=COLOR_EN_VIVO[0], fg=COLOR_EN_VIVO[1])
+        elif estado == "fallback":
+            self.pill_cam.configure(text="  " + self.t("live_rec_cam"),
+                                    image=self._icono_pill("camara", COLOR_GRABADO, COLOR_TACHADO),
+                                    bg=COLOR_GRABADO[0], fg=COLOR_GRABADO[1])
+        elif estado in ("local", "error"):
+            texto = self.t("live_rec_local" if estado == "local" else "live_no_server")
+            self.pill_cam.configure(text="  " + texto,
+                                    image=self._icono_pill("pc", COLOR_SIN_SERVIDOR, COLOR_SIN_SERVIDOR[1]),
+                                    bg=COLOR_SIN_SERVIDOR[0], fg=COLOR_SIN_SERVIDOR[1])
+        else:
+            self.pill_cam.place_forget()
+            return
+        self.pill_cam.place(x=16, y=16)
+        self._job_pill = self.app.after(AVISO_VISIBLE_MS, self._desvanecer_pill)
+
+    def _desvanecer_pill(self):
+        self._job_pill = None
+        self._desvanecer("pill", self.pill_cam, [self.pill_cam], self.pill_cam.place_forget)
+
+    def _icono_pill(self, tipo, colores, raya):
+        """Ícono de la píldora, del tamaño del texto (se guarda para no redibujarlo)."""
+        tam = max(16, int(21 * self.escala))
+        clave = (tipo, tam, colores, raya)
+        if clave not in self._iconos_pill:
+            fondo, figura = colores
+            pil = icono_tachado(tipo, tam, figura, fondo, raya)
+            self._iconos_pill[clave] = (ImageTk.PhotoImage(pil), pil)
+        foto, self._pill_pil = self._iconos_pill[clave]
+        return foto
+
     # =================================================================
     # Nuevo avistamiento
     # =================================================================
@@ -406,24 +319,226 @@ class VistaEnVivo:
         ave = self.ave_por_id(ev.get("id_ave"))
         nombre = ave["nombre"] if ave else ev["clase"]
         # Foto: el recorte del ave que tomó la cámara (o, si no hay, la de referencia)
-        foto = None
+        # Si la tarjeta anterior se estaba desvaneciendo, recupera sus colores
+        self._cancelar_job_cam("_job_fade_tarjeta")
+        self._restaurar_colores(self._fade_tarjeta)
+        self._fade_tarjeta = None
+        foto, self._cam_foto_pil = None, None
         if cv2 is not None and ev.get("imagen") is not None:
-            foto = Image.fromarray(cv2.cvtColor(ev["imagen"], cv2.COLOR_BGR2RGB))
-        elif ave and self.resolver_imagen(ave["imagen"]):
-            foto = self._original(self.resolver_imagen(ave["imagen"]))
-        p = self.p
-        self._tarjeta_img = Efectos.tarjeta_avistamiento(
-            foto, "●  " + self.t("new_sighting"), nombre, f"{self.t('last_seen')} {self.hora(ev['momento'])}",
-            p["SURFACE"], p["C3"], p["TITULO"], p["MUTED"])
+            rgb = cv2.cvtColor(ev["imagen"], cv2.COLOR_BGR2RGB)
+            self._cam_foto_pil = ImageOps.fit(Image.fromarray(rgb), (150, 112), Image.LANCZOS)
+            foto = ImageTk.PhotoImage(self._cam_foto_pil)
+        elif ave:
+            foto = self.foto(ave["imagen"], 150, 112)
+            real = self.resolver_imagen(ave["imagen"])
+            if real:
+                self._cam_foto_pil = ImageOps.fit(self._original(real), (150, 112), Image.LANCZOS)
+        if foto:
+            self.cam_foto.configure(image=foto)
+            self.cam_foto.image = foto
+        self.cam_nombre.configure(text=nombre)
+        self.cam_hora.configure(text=f"🕒 {self.hora(ev['momento'])}")
+        # Se muestra y se programa que se oculte sola
+        self.tarjeta_cam.place(relx=1.0, rely=1.0, x=-18, y=-18, anchor="se")
+        self.tarjeta_cam.lift()
         if self._job_tarjeta:
             self.app.after_cancel(self._job_tarjeta)
-        self._job_tarjeta = self.app.after(TARJETA_VISIBLE_MS, self._ocultar_tarjeta)
+        self._job_tarjeta = self.app.after(TARJETA_VISIBLE_MS, self._desvanecer_tarjeta)
         self.hablar(f"{self.t('voz_nuevo')} {nombre}")
-        self.app.after(1500, self._chips_camara)      # da tiempo a que la base registre el avistamiento
+
+    def _desvanecer_tarjeta(self):
+        """A los 10 s la tarjeta se esfuma (en vez de desaparecer de golpe)."""
+        self._job_tarjeta = None
+        t = self.tarjeta_cam
+        if t is None:
+            return
+        widgets = [t] + [w for w in self._descendientes(t)]
+        self._desvanecer("tarjeta", t, widgets, self._ocultar_tarjeta)
 
     def _ocultar_tarjeta(self):
-        self._job_tarjeta = None
+        """Oculta la tarjeta al instante (al tocarla o al terminar de desvanecerse)."""
+        self._cancelar_job_cam("_job_tarjeta")
+        self._cancelar_job_cam("_job_fade_tarjeta")
         try:
-            self._tarjeta_img = None                 # desaparece en el próximo cuadro
+            if self.tarjeta_cam is not None:
+                self.tarjeta_cam.place_forget()
+            self._restaurar_colores(self._fade_tarjeta)    # queda lista para el próximo aviso
         except tk.TclError:
             pass
+        self._fade_tarjeta = None
+
+    # =================================================================
+    # Desvanecimiento de los avisos
+    # =================================================================
+    # Tkinter no tiene transparencia por widget. Para que un aviso "se esfume" se mezclan,
+    # paso a paso, sus colores con el color del video que tiene detrás (el promedio de esa
+    # zona del cuadro actual): al final queda del mismo color que el video y se oculta.
+    @staticmethod
+    def _descendientes(widget):
+        for hijo in widget.winfo_children():
+            yield hijo
+            yield from VistaEnVivo._descendientes(hijo)
+
+    def _color_detras(self, widget):
+        """Color promedio del video justo detrás de `widget` (o el fondo del recuadro)."""
+        fondo = self.p["VIDEO"]
+        rgb = self._rgb_video
+        if rgb is None:
+            return fondo
+        try:
+            ih, iw = rgb.shape[:2]
+            dx = (self.lbl_video.winfo_width() - iw) // 2       # el cuadro va centrado en el recuadro
+            dy = (self.lbl_video.winfo_height() - ih) // 2
+            x, y = widget.winfo_x() - dx, widget.winfo_y() - dy
+            x0, y0 = max(0, x), max(0, y)
+            x1, y1 = min(iw, x + widget.winfo_width()), min(ih, y + widget.winfo_height())
+            if x1 <= x0 or y1 <= y0:
+                return fondo
+            zona = rgb[y0:y1:4, x0:x1:4].reshape(-1, 3).mean(axis=0)
+            return "#%02X%02X%02X" % tuple(int(c) for c in zona)
+        except Exception:
+            return fondo
+
+    def _desvanecer(self, tipo, base, widgets, al_terminar):
+        """Mezcla los colores de `widgets` hacia el color del video detrás de `base` y al
+        terminar llama a `al_terminar`. `tipo`: "pill" o "tarjeta"."""
+        job = "_job_fade_" + tipo
+        self._cancelar_job_cam(job)
+        try:
+            destino = self._color_detras(base)
+            originales = []                          # (widget, opción, color original)
+            for w in widgets:
+                for opcion in ("bg", "fg", "highlightbackground"):
+                    try:
+                        valor = str(w.cget(opcion))
+                    except tk.TclError:
+                        continue
+                    if valor.startswith("#") and len(valor) == 7:
+                        originales.append((w, opcion, valor))
+        except tk.TclError:
+            return
+        setattr(self, "_fade_" + tipo, originales)
+        # Imágenes que también se esfuman (ícono de la píldora o foto de la tarjeta)
+        if tipo == "pill":
+            imagen, etiqueta = self._pill_pil, self.pill_cam
+        else:
+            imagen, etiqueta = self._cam_foto_pil, self.cam_foto
+        pasos, espera = PASOS_DESVANECER, max(10, DESVANECER_MS // PASOS_DESVANECER)
+
+        def paso(i):
+            setattr(self, job, None)
+            try:
+                if not self.camara_abierta():
+                    return
+                t = i / pasos
+                for w, opcion, valor in originales:
+                    w.configure(**{opcion: Estilo.mezclar(valor, destino, t)})
+                if imagen is not None:
+                    solido = Image.new(imagen.mode, imagen.size, Estilo.hex_a_rgb(destino) +
+                                       ((255,) if imagen.mode == "RGBA" else ()))
+                    mezcla = Image.blend(imagen, solido, t)
+                    if imagen.mode == "RGBA":
+                        mezcla.putalpha(imagen.getchannel("A"))
+                    foto = ImageTk.PhotoImage(mezcla)
+                    etiqueta.configure(image=foto)
+                    etiqueta.image = foto
+                if i < pasos:
+                    setattr(self, job, self.app.after(espera, lambda: paso(i + 1)))
+                else:
+                    al_terminar()
+            except tk.TclError:
+                pass
+
+        paso(1)
+
+    def _restaurar_colores(self, originales):
+        """Devuelve a un aviso sus colores (se llama antes de volver a mostrarlo)."""
+        for w, opcion, valor in originales or ():
+            try:
+                w.configure(**{opcion: valor})
+            except tk.TclError:
+                pass
+
+    # =================================================================
+    # Botón oculto de pantalla completa
+    # =================================================================
+    def _en_zona_fs(self, e):
+        """True si el mouse (o el toque) está en la esquina superior derecha del video."""
+        return e.x >= self.lbl_video.winfo_width() - ZONA_FS and e.y <= ZONA_FS
+
+    def _salir_del_video(self, e):
+        # Si el mouse pasó del video al botón no se oculta (el botón está encima del video)
+        try:
+            if self.boton_fs.winfo_containing(e.x_root, e.y_root) is self.boton_fs:
+                return
+        except (tk.TclError, KeyError):
+            pass
+        self._mostrar_boton_fs(False)
+
+    def _mostrar_boton_fs(self, si):
+        if si == self._boton_fs_visible:
+            return
+        self._boton_fs_visible = si
+        try:
+            if si:
+                self._dibujar_boton_fs()
+                self.boton_fs.place(relx=1.0, x=-16, y=16, anchor="ne")
+                self.boton_fs.lift()
+            else:
+                self.boton_fs.place_forget()
+        except tk.TclError:
+            pass
+
+    def _dibujar_boton_fs(self):
+        """Ícono según el estado (entrar o salir), sobre el color del video que tiene detrás
+        (así las esquinas redondeadas no muestran un cuadrado)."""
+        salir = self._en_pantalla_completa()
+        fondo = self._color_detras_esquina()
+        icono = icono_pantalla_completa(TAM_BOTON_FS, salir)
+        base = Image.new("RGB", icono.size, Estilo.hex_a_rgb(fondo))
+        base.paste(icono, (0, 0), icono)
+        foto = ImageTk.PhotoImage(base)
+        self.boton_fs.configure(image=foto, bg=fondo)
+        self.boton_fs.image = foto
+
+    def _color_detras_esquina(self):
+        """Color promedio del video en la esquina superior derecha (donde va el botón)."""
+        fondo = self.p["VIDEO"]
+        rgb = self._rgb_video
+        if rgb is None:
+            return fondo
+        try:
+            ih, iw = rgb.shape[:2]
+            dx = (self.lbl_video.winfo_width() - iw) // 2
+            dy = (self.lbl_video.winfo_height() - ih) // 2
+            x1 = self.lbl_video.winfo_width() - 16 - dx
+            x0, y0 = x1 - TAM_BOTON_FS, 16 - dy
+            x0, y0, x1, y1 = max(0, x0), max(0, y0), min(iw, x1), min(ih, y0 + TAM_BOTON_FS)
+            if x1 <= x0 or y1 <= y0:
+                return fondo
+            zona = rgb[y0:y1:2, x0:x1:2].reshape(-1, 3).mean(axis=0)
+            return "#%02X%02X%02X" % tuple(int(c) for c in zona)
+        except Exception:
+            return fondo
+
+    def _en_pantalla_completa(self):
+        try:
+            return self.camara_abierta() and bool(self._ventana_cam.attributes("-fullscreen"))
+        except tk.TclError:
+            return False
+
+    def alternar_pantalla_completa(self, valor=None):
+        """Pone la ventana de la cámara en pantalla completa (o la saca). Sin `valor`, alterna."""
+        if not self.camara_abierta():
+            return
+        if valor is None:
+            valor = not self._en_pantalla_completa()
+        self._ventana_cam.attributes("-fullscreen", valor)
+        if self._boton_fs_visible:
+            self.app.after(150, self._dibujar_boton_fs)    # el ícono cambia (entrar ↔ salir)
+
+    def _clic_video(self, e):
+        """Tocar la esquina superior derecha del video alterna la pantalla completa
+        (en pantalla táctil no hay "pasar el mouse", así que el botón no alcanza a verse)."""
+        if self._en_zona_fs(e):
+            self.alternar_pantalla_completa()

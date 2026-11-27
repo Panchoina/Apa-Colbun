@@ -13,7 +13,7 @@ from PIL import ImageTk
 
 import Estilo
 import Idiomas
-from Componentes import Efectos
+from Componentes import Efectos, Transicion
 from Negocio.Aves import aplicar_idioma_catalogo
 
 
@@ -167,6 +167,16 @@ class VistaConfiguracion:
     # ---------- Aplicar los cambios ----------
     def cambiar_config(self):
         """Lee todas las variables de configuración, las aplica y rearma la pantalla."""
+        # ¿Cambia el tema (claro, oscuro o alto contraste)? Entonces se anima con un fundido:
+        # se fotografía la pantalla ANTES de cambiar los colores (ver Componentes/Transicion.py)
+        antes = "contraste" if self.contraste else ("oscuro" if self.tema == "oscuro" else "normal")
+        despues = ("contraste" if self.v_contraste.get()
+                   else ("oscuro" if self.v_tema.get() == "oscuro" else "normal"))
+        capas = []
+        if antes != despues:
+            ventanas = [self.app] + ([self._ventana_cam] if self.camara_abierta() else [])
+            capas = Transicion.cubrir(self.app, Transicion.capturar(ventanas))
+
         nuevo = self.v_lang.get()
         if nuevo != self.lang:
             # Cambio de idioma: textos de las aves, trivia nueva y se calla la voz anterior
@@ -181,6 +191,15 @@ class VistaConfiguracion:
         self.narrar = self.v_narrar.get()
         self.subtitulos = self.v_subs.get()
         self.aplicar_tema()
+        if capas:
+            # Debajo de la foto se rearma todo con el tema nuevo y luego la foto se desvanece
+            def rearmar():
+                self.construir()
+                self.refrescar_camara()
+                self.app.update_idletasks()
+                Transicion.desvanecer(self.app, capas)
+            self.app.after(10, rearmar)
+            return
         self.app.after(10, self.construir)   # reconstruye fuera del callback del widget
         self.app.after(10, self.refrescar_camara)   # la ventana de la cámara también cambia
 
