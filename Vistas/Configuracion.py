@@ -1,8 +1,8 @@
 # =====================================================================
 # Vistas/Configuracion.py — pantallas de configuración del visitante.
 #
-# Contiene (diseño Figma): una sola página con 6 tarjetas (idioma, tamaño del texto,
-# narrador, alto contraste, tema y subtítulos), los botones de idioma y voz del
+# Contiene (diseño Figma): una sola página con 7 tarjetas (idioma, tamaño del texto,
+# narrador, alto contraste, tema, subtítulos y cámara en vivo), los botones de idioma y voz del
 # encabezado y cambiar_config(), que aplica cualquier cambio.
 # Es una parte de la clase PanelAves (Interfaz.py): sus métodos usan `self`
 # para acceder a la ventana, los colores (self.p), los textos (self.t) y el resto.
@@ -42,8 +42,8 @@ class VistaConfiguracion:
 
     # ---------- Página de Configuración (diseño Figma) ----------
     def vista_config(self):
-        """Una sola página con 6 tarjetas: idioma, tamaño del texto, narrador, alto contraste,
-        tema y subtítulos. Abajo, "Restablecer valores" y el acceso del personal."""
+        """Una sola página con 7 tarjetas: idioma, tamaño del texto, narrador, alto contraste,
+        tema, subtítulos y cámara en vivo. Abajo, "Restablecer valores" y el acceso del personal."""
         p = self.p
         cont = self._scroll()
         pagina = tk.Frame(cont.interior, bg=p["BG"], padx=32, pady=20)
@@ -73,25 +73,51 @@ class VistaConfiguracion:
             (Estilo.GRIS, "CC", self.t("subtitles"), self.t("subtitles_d"),
              lambda f, bg: self.interruptor_movil(f, self.v_subs, cambiar, bg)),
         ]
+        # 7.ª tarjeta: la cámara en vivo ya no está en el menú, así que se abre desde aquí
+        # (si la ventana se cerró se vuelve a abrir; si está abierta, se trae al frente)
+        tarjetas.append(
+            (p["CTA"], "▶", self.t("live_card"), self.t("live_card_d"),
+             lambda f, bg: self.pildora(f, self.t("live_open_btn"), self.abrir_camara, p["CTA"], p["ON_CTA"],
+                                        bg, tam=11, padx=16, pady=7)))
+
         grilla = tk.Frame(pagina, bg=p["BG"])
         grilla.pack(fill="x")
+        # Con texto grande (o ventana angosta) van 2 tarjetas por fila: así caben los controles
+        cols = 2 if self._compacto else 3
         total = max(780, self.app.winfo_width() - 14 - 64)
         ins = int(24 * 0.3) + 2
-        ancho = (total - 2 * 14) // 3 - 16 - 2 * ins      # interior de cada tarjeta (sin sombra ni bordes)
+        ancho = (total - (cols - 1) * 14) // cols - 16 - 2 * ins   # interior de cada tarjeta
+        cajas = []
         for k, (color, icono, titulo, desc, control) in enumerate(tarjetas):
-            marco, caja = self.tarjeta_redonda(grilla, radio=24, pad=(18, 16), ancho=ancho, alto=204)
-            marco.grid(row=k // 3, column=k % 3, padx=(0, 14) if k % 3 < 2 else 0, pady=(0, 6), sticky="w")
+            # El alto NO es fijo: cada tarjeta crece con su texto (antes medían 204 px y, con
+            # letra grande, el texto tapaba los botones). Abajo se igualan las de cada fila.
+            marco, caja = self.tarjeta_redonda(grilla, radio=24, pad=(18, 16))
+            marco.grid(row=k // cols, column=k % cols, padx=(0, 14) if k % cols < cols - 1 else 0,
+                       pady=(0, 6), sticky="nw")
+            tk.Frame(caja, bg=p["SURFACE"], width=ancho - 36, height=1).pack(anchor="w")   # ancho mínimo
             circulo = tk.Canvas(caja, width=50, height=50, bg=p["SURFACE"], highlightthickness=0)
             foto = ImageTk.PhotoImage(Efectos.circulo(50, color))
             circulo._foto = foto
             circulo.create_image(25, 25, image=foto)
             circulo.create_text(25, 25, text=icono, fill="#FFFFFF", font=(self.fuentes["texto"], 15, "bold"))
             circulo.pack(anchor="w")
-            tk.Label(caja, text=titulo, bg=p["SURFACE"], fg=p["TITULO"], font=self.f(14, True)
-                     ).pack(anchor="w", pady=(8, 0))
+            tk.Label(caja, text=titulo, bg=p["SURFACE"], fg=p["TITULO"], font=self.f(14, True),
+                     wraplength=ancho - 40, justify="left").pack(anchor="w", pady=(8, 0))
             tk.Label(caja, text=desc, bg=p["SURFACE"], fg=p["MUTED"], font=self.f(9), wraplength=ancho - 40,
                      justify="left").pack(anchor="w")
-            control(caja, p["SURFACE"]).pack(side="bottom", anchor="w")
+            # Espacio entre el texto y el control (el control queda siempre abajo y visible)
+            control(caja, p["SURFACE"]).pack(side="bottom", anchor="w", pady=(12, 0))
+            cajas.append(caja)
+
+        # Todas las tarjetas del mismo ancho y, en cada fila, del alto de la más alta
+        grilla.update_idletasks()
+        ancho_max = max(c.winfo_reqwidth() for c in cajas)
+        for fila in range(0, len(cajas), cols):
+            grupo = cajas[fila:fila + cols]
+            alto = max(204, max(c.winfo_reqheight() for c in grupo))
+            for c in grupo:
+                c.configure(width=ancho_max, height=alto)
+                c.pack_propagate(False)
 
         pie = tk.Frame(pagina, bg=p["BG"])
         pie.pack(fill="x", pady=(14, 0))

@@ -78,6 +78,7 @@ class PanelAves(Diseno, Narracion, Pasaporte, VistaInicio, VistaDetalle, VistaTr
         # ---------- Estado de la navegación ----------
         self.vista, self.ave_actual, self.admin = "inicio", None, False
         self.trivia = None                  # progreso de la trivia en curso
+        self.periodo_aves = "hoy"           # filtro de "Aves de hoy": hoy, semana, mes o anio
         self._compacto = False              # True con ventana angosta o texto grande
 
         # ---------- Cachés (para no recalcular imágenes ni fuentes) ----------
@@ -182,7 +183,8 @@ class PanelAves(Diseno, Narracion, Pasaporte, VistaInicio, VistaDetalle, VistaTr
         self.app.after(600, self._precargar)            # fotos y sonidos en segundo plano
         self.app.after(5000, self._vigilar_catalogo)    # ediciones hechas desde otro PC
         self.app.after(15000, self._vigilar_inactividad)  # nuevo visitante tras un rato sin uso
-        # La ventana de la cámara en vivo se abre una sola vez, al iniciar (no hay botón en el menú)
+        # La ventana de la cámara en vivo se abre al iniciar. No está en el menú: si se cierra,
+        # se vuelve a abrir desde Configuración ("Cámara en vivo")
         self.app.after(1500, self.abrir_camara)
 
     def _precargar(self):
@@ -323,6 +325,9 @@ class PanelAves(Diseno, Narracion, Pasaporte, VistaInicio, VistaDetalle, VistaTr
             self.admin = False                          # salir del panel cierra la sesión del personal
         elif vista != "admin_login" and not self.admin:
             vista = "admin_login"
+        # "Aves de hoy" siempre abre en el filtro "Hoy" (salvo al volver desde la ficha de un ave)
+        if vista == "historial" and self.vista not in ("historial", "ave"):
+            self.periodo_aves = "hoy"
         self.vista, self.ave_actual = vista, ave
         if vista == "trivia":
             self.trivia = None

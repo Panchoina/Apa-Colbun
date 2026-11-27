@@ -15,7 +15,7 @@ import os
 import re
 import threading
 import time
-from datetime import datetime
+from datetime import datetime, timedelta
 
 from Negocio.Database import obtener_conexion
 
@@ -58,7 +58,8 @@ def _descartada(url):
 
 
 def _invalidar_cache():
-    _ESTADO["t"] = 0.0
+    for estado in _ESTADOS.values():
+        estado["t"] = 0.0
 
 
 # ---------------------------------------------------------------------------
@@ -181,35 +182,63 @@ def obtener_historial():
 # La consulta a PostgreSQL se hace en un hilo aparte: la interfaz nunca espera a la
 # base de datos. Además se leen las fotos de la carpeta Capturas, así el carrusel
 # muestra las capturas del día aunque la base de datos no responda.
-_ESTADO = {"db": [], "t": 0.0, "hilo": None, "listo": False}
+# Un estado (caché) por periodo: "hoy", "semana", "mes" o "anio" (filtro de "Aves de hoy")
+PERIODOS = ("hoy", "semana", "mes", "anio")
+_ESTADOS = {per: {"db": [], "t": 0.0, "hilo": None, "listo": False} for per in PERIODOS}
+_ESTADO = _ESTADOS["hoy"]
 _PATRON_ARCHIVO = re.compile(r"_(\d{8})_(\d{6})_\d+\.\w+$")
 _ID_POR_CARPETA = {k.lower(): v for k, v in CLASES_AVE.items()}
 _CLASE_POR_ID = {v: k for k, v in CLASES_AVE.items()}
 
 
-def _consultar_db(hoy):
+def rango_periodo(periodo, ahora=None):
+    """(desde, hasta) como fechas (date) del periodo, ambos incluidos:
+    hoy · esta semana (desde el lunes) · este mes · este año."""
+    hoy = (ahora or datetime.now()).date()
+    if periodo == "semana":
+        return hoy - timedelta(days=hoy.weekday()), hoy
+    if periodo == "mes":
+        return hoy.replace(day=1), hoy
+    if periodo == "anio":
+        return hoy.replace(month=1, day=1), hoy
+    return hoy, hoy
+
+
+def _consultar_db(periodo, ahora):
+    desde, hasta = rango_periodo(periodo, ahora)
     filas, faltan = [], []
     with obtener_conexion() as conexion:
         with conexion.cursor() as cursor:
             asegurar_columna_foto(cursor)
-            cursor.execute("""
+            if desde == hasta:
+                filtro, params = "t.anio = %s AND t.mes = %s AND t.dia = %s", (desde.year, desde.month, desde.day)
+            else:
+                filtro, params = "make_date(t.anio, t.mes, t.dia) BETWEEN %s AND %s", (desde, hasta)
+            cursor.execute(f"""
                 SELECT h.id_historial, h.id_ave, a.nombrecientifico, h.urlimagen, h.foto IS NOT NULL,
                        t.anio, t.mes, t.dia, t.hora, t.minuto, t.segundo
                 FROM historial h
                 INNER JOIN ave a ON a.id_ave = h.id_ave
                 INNER JOIN tiempo t ON t.id_tiempo = h.id_fecha
-                WHERE t.anio = %s AND t.mes = %s AND t.dia = %s
-            """, (hoy.year, hoy.month, hoy.day))
+                WHERE {filtro}
+            """, params)
+            ultima_por_ave = {}                     # id_ave -> (momento, id_historial) de la foto más nueva
             for (id_hist, id_ave, cientifico, url, tiene_foto, anio, mes, dia,
                  hora, minuto, segundo) in cursor.fetchall():
                 url = ruta_captura(id_ave, url)
+                momento = datetime(anio, mes, dia, hora, minuto, segundo)
                 filas.append({
-                    "id_ave": id_ave, "cientifico": cientifico, "urlimagen": url,
-                    "momento": datetime(anio, mes, dia, hora, minuto, segundo),
+                    "id_ave": id_ave, "cientifico": cientifico, "urlimagen": url, "momento": momento,
                 })
                 # Foto tomada en otro PC que todavía no está en este: se descarga abajo
                 if url and tiene_foto and not os.path.isfile(_ruta_local(url)):
-                    faltan.append(id_hist)
+                    if periodo == "hoy":
+                        faltan.append(id_hist)      # hoy: todas (las usa el carrusel de la ficha)
+                    elif id_ave not in ultima_por_ave or momento > ultima_por_ave[id_ave][0]:
+                        ultima_por_ave[id_ave] = (momento, id_hist)
+            # Semana, mes o año: solo la foto más nueva de cada especie (la de su tarjeta),
+            # para no descargar cientos de fotos de una vez
+            faltan += [id_hist for _, id_hist in ultima_por_ave.values()]
             if faltan:
                 cursor.execute("SELECT id_ave, urlimagen, foto FROM historial WHERE id_historial = ANY(%s)",
                                (faltan,))
@@ -218,32 +247,43 @@ def _consultar_db(hoy):
     return filas
 
 
-def _refrescar():
+def _refrescar(periodo="hoy"):
+    estado = _ESTADOS[periodo]
     try:
-        _ESTADO["db"] = _consultar_db(datetime.now())
+        estado["db"] = _consultar_db(periodo, datetime.now())
     except Exception as error:
-        print(f"[AVISO] Sin conexión a la base de datos para el historial del día: {error}")
+        print(f"[AVISO] Sin conexión a la base de datos para el historial ({periodo}): {error}")
     finally:
-        _ESTADO["t"] = time.monotonic()
-        _ESTADO["listo"] = True
-        _ESTADO["hilo"] = None
+        estado["t"] = time.monotonic()
+        estado["listo"] = True
+        estado["hilo"] = None
 
 
-def precargar():
+def precargar(periodo="hoy"):
     """Inicia (si hace falta) la lectura de la base de datos en segundo plano."""
-    hilo = _ESTADO["hilo"]
+    estado = _ESTADOS[periodo]
+    hilo = estado["hilo"]
     if hilo is not None and hilo.is_alive():
         return
-    _ESTADO["hilo"] = threading.Thread(target=_refrescar, daemon=True)
-    _ESTADO["hilo"].start()
+    estado["hilo"] = threading.Thread(target=_refrescar, args=(periodo,), daemon=True)
+    estado["hilo"].start()
 
 
-def _fotos_en_carpeta(hoy):
-    """Capturas de hoy guardadas en disco: Capturas/<clase>/<clase>_AAAAMMDD_HHMMSS_x.jpg"""
+def periodo_listo(periodo):
+    """True si la base ya respondió al menos una vez para ese periodo."""
+    return _ESTADOS[periodo]["listo"]
+
+
+def _fotos_en_carpeta(desde, hasta=None):
+    """Capturas guardadas en disco entre dos fechas (incluidas):
+    Capturas/<clase>/<clase>_AAAAMMDD_HHMMSS_x.jpg"""
     filas = []
     if not os.path.isdir(CARPETA_CAPTURAS):
         return filas
-    dia = hoy.strftime("%Y%m%d")
+    if isinstance(desde, datetime):
+        desde = desde.date()
+    hasta = hasta or desde
+    ini, fin = desde.strftime("%Y%m%d"), hasta.strftime("%Y%m%d")
     for clase in os.listdir(CARPETA_CAPTURAS):
         id_ave = _ID_POR_CARPETA.get(clase.lower())
         carpeta = os.path.join(CARPETA_CAPTURAS, clase)
@@ -251,7 +291,7 @@ def _fotos_en_carpeta(hoy):
             continue
         for nombre in os.listdir(carpeta):
             m = _PATRON_ARCHIVO.search(nombre)
-            if not m or m.group(1) != dia:
+            if not m or not (ini <= m.group(1) <= fin):
                 continue
             try:
                 momento = datetime.strptime(m.group(1) + m.group(2), "%Y%m%d%H%M%S")
@@ -264,19 +304,21 @@ def _fotos_en_carpeta(hoy):
     return filas
 
 
-def obtener_avistamientos_hoy(forzar=False):
-    """Avistamientos de hoy, del más reciente al más antiguo (no bloquea).
+def obtener_avistamientos(periodo="hoy", forzar=False):
+    """Avistamientos del periodo ("hoy", "semana", "mes" o "anio"), del más reciente al
+    más antiguo (no bloquea: la base se lee en otro hilo).
 
     Cada elemento: {id_ave, cientifico, urlimagen, momento (datetime)}.
     """
+    estado = _ESTADOS[periodo]
     ahora = time.monotonic()
-    if forzar or not _ESTADO["listo"] or ahora - _ESTADO["t"] > _CACHE_SEGUNDOS:
-        precargar()
-    hoy = datetime.now()
-    filas = list(_ESTADO["db"])
+    if forzar or not estado["listo"] or ahora - estado["t"] > _CACHE_SEGUNDOS:
+        precargar(periodo)
+    desde, hasta = rango_periodo(periodo)
+    filas = [f for f in estado["db"] if desde <= f["momento"].date() <= hasta]
     conocidas = {os.path.normpath(f["urlimagen"]) for f in filas if f.get("urlimagen")}
-    extras = [f for f in _RESPALDO if f["momento"].date() == hoy.date()]
-    extras += _fotos_en_carpeta(hoy)
+    extras = [f for f in _RESPALDO if desde <= f["momento"].date() <= hasta]
+    extras += _fotos_en_carpeta(desde, hasta)
     for f in extras:
         url = os.path.normpath(f["urlimagen"]) if f.get("urlimagen") else None
         if url and url in conocidas:
@@ -287,6 +329,11 @@ def obtener_avistamientos_hoy(forzar=False):
     filas = [f for f in filas if not _descartada(f.get("urlimagen"))]
     filas.sort(key=lambda f: f["momento"], reverse=True)
     return filas
+
+
+def obtener_avistamientos_hoy(forzar=False):
+    """Avistamientos de hoy, del más reciente al más antiguo (no bloquea)."""
+    return obtener_avistamientos("hoy", forzar)
 
 
 # ---------------------------------------------------------------------------

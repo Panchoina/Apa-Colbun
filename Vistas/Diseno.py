@@ -9,6 +9,7 @@
 # Es una parte de la clase PanelAves (Interfaz.py): sus métodos usan `self`
 # para acceder a la ventana, los colores (self.p), los textos (self.t) y el resto.
 # =====================================================================
+import datetime
 import math
 import os
 import tkinter as tk
@@ -521,18 +522,20 @@ class Diseno:
             lineas[-1] = ultima.rstrip() + "…"
         return lineas
 
-    def _foto_redondeada(self, ruta, w, h):
+    def _foto_redondeada(self, ruta, w, h, radio=RADIO_TARJETA):
         """Foto recortada a w×h con las esquinas de arriba redondeadas (para tarjetas)."""
         real = self.resolver_imagen(ruta)
         if not real:
             return None
-        clave = ("tarjeta", real, w, h, self.p["SURFACE"])
+        clave = ("tarjeta", real, w, h, radio)
         if clave not in self._imgs:
             if len(self._imgs) > MAX_FOTOS_LISTAS:
                 self._imgs.clear()
             try:
-                im = ImageOps.fit(self._original(real), (w, h), Image.BICUBIC)
-                im = Efectos.redondear(im, RADIO_TARJETA, self.p["SURFACE"], abajo=False)
+                im = ImageOps.fit(self._original(real), (w, h), Image.BICUBIC).convert("RGBA")
+                # Esquinas de arriba TRANSPARENTES: así se ve la esquina redondeada de la
+                # tarjeta que está debajo (antes se pintaban de blanco y la tarjeta se veía cuadrada)
+                im.putalpha(Efectos.mascara_redondeada(w, h, radio, abajo=False))
                 self._imgs[clave] = ImageTk.PhotoImage(im)
             except Exception as e:
                 print(f"[ERROR] No se pudo cargar la imagen '{real}': {e}")
@@ -572,13 +575,17 @@ class Diseno:
         fondo = c.create_image(0, 0, anchor="nw", image=fondos[0])
 
         # 3) Contenido (todo con la etiqueta "cuerpo" para poder moverlo junto)
-        foto = self._foto_redondeada(ruta_foto, w, h)
+        foto = self._foto_redondeada(ruta_foto, w - 2, h - 1, RADIO_TARJETA - 1)
         if foto:
-            c.create_image(m, m, anchor="nw", image=foto, tags="cuerpo")
+            c.create_image(m + 1, m + 1, anchor="nw", image=foto, tags="cuerpo")
             c.image = foto
         else:
-            c.create_rectangle(m + 1, m + 1, m + w - 1, m + h, fill=p["PLACEHOLDER"], outline="",
-                               tags="cuerpo")
+            clave = ("sin_foto", w, h, p["PLACEHOLDER"])
+            if clave not in self._imgs:               # gris con las esquinas de arriba redondeadas
+                gris = Image.new("RGBA", (w - 2, h - 1), Efectos._hex(p["PLACEHOLDER"]) + (255,))
+                gris.putalpha(Efectos.mascara_redondeada(w - 2, h - 1, RADIO_TARJETA - 1, abajo=False))
+                self._imgs[clave] = ImageTk.PhotoImage(gris)
+            c.create_image(m + 1, m + 1, anchor="nw", image=self._imgs[clave], tags="cuerpo")
             c.create_text(m + w / 2, m + h / 2, text="🖼", font=self.f(28), fill=p["MUTED"], tags="cuerpo")
         for lineas, spec, color, y0, alto_linea in bloques:
             for k, linea in enumerate(lineas):
@@ -650,9 +657,19 @@ class Diseno:
         """Tarjeta de 'Aves de hoy': foto del día, nombre, última vez, cuántas veces y dato curioso."""
         p = self.p
         ave, veces = item["ave"], item["veces"]
-        badge = self.t("seen_once") if veces == 1 else self.t("seen_times").format(n=veces)
+        ultima = item["ultima"]
+        if getattr(self, "periodo_aves", "hoy") == "hoy":
+            badge = self.t("seen_once") if veces == 1 else self.t("seen_times").format(n=veces)
+        else:                                       # semana, mes o año: sin la palabra "hoy"
+            badge = self.t("seen_once_p") if veces == 1 else self.t("seen_times_p").format(n=veces)
+        if ultima.date() == datetime.date.today():
+            cuando = f"{self.t('last_seen')} {self.hora(ultima)}"
+        else:                                       # otro día: se agrega la fecha ("25 nov, 14:05")
+            mes = self.t("meses")[ultima.month - 1][:3]
+            fecha = f"{mes.capitalize()} {ultima.day}" if self.lang == "en" else f"{ultima.day} {mes}"
+            cuando = f"{self.t('last_seen_on')} {fecha}, {self.hora(ultima)}"
         textos = [(ave["nombre"], self.f(13, True), p["TITULO"], 2),
-                  (f"🕒  {self.t('last_seen')} {self.hora(item['ultima'])}", self.f(10), p["MUTED"], 2)]
+                  (f"🕒  {cuando}", self.f(10), p["MUTED"], 2)]
         if ave["dato"]:
             textos.append(("💡 " + ave["dato"], self.f(9), p["TEXT"], 3))
         # Foto de hoy si existe; si no, la foto de referencia del ave

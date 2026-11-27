@@ -55,12 +55,36 @@ def icono_tachado(tipo, tam, color, fondo, raya):
     d.line(r(4, 3, 28, 29), fill=fondo, width=int(7 * u))
     d.line(r(4, 3, 28, 29), fill=raya, width=int(3.2 * u))
     return im.resize((tam, tam), Image.LANCZOS)
+def icono_pantalla_completa(tam, salir=False):
+    """Botón cuadrado semitransparente con 4 esquinas blancas: hacia afuera (entrar a
+    pantalla completa) o hacia adentro (`salir=True`). Dibujado a 4x para bordes suaves."""
+    k = 4
+    lado = tam * k
+    im = Image.new("RGBA", (lado, lado), (0, 0, 0, 0))
+    d = ImageDraw.Draw(im)
+    d.rounded_rectangle((0, 0, lado - 1, lado - 1), radius=lado // 4, fill=(6, 22, 34, 170))
+    u = lado / 32
+    g = int(2.6 * u)                                # grosor de las líneas
+    a, b, largo = 9 * u, 23 * u, 5 * u              # dónde van las esquinas y su largo
+    for cx, sx in ((a, 1), (b, -1)):
+        for cy, sy in ((a, 1), (b, -1)):
+            if salir:                               # esquinas hacia adentro
+                sx2, sy2 = -sx, -sy
+            else:
+                sx2, sy2 = sx, sy
+            d.line([(cx, cy), (cx + sx2 * largo, cy)], fill="#FFFFFF", width=g)
+            d.line([(cx, cy), (cx, cy + sy2 * largo)], fill="#FFFFFF", width=g)
+    return im.resize((tam, tam), Image.LANCZOS)
+
+
 REFRESCO_VIDEO_MS = 30                      # cada cuánto se revisa si hay un cuadro nuevo
 TARJETA_VISIBLE_MS = 8000                   # cuánto dura la tarjeta de "nuevo avistamiento"
 FONDO_CINE = "#0A1622"                      # fondo oscuro de la ventana (diseño Figma)
 RADIO_VIDEO = 22                            # esquinas redondeadas del video
 PILDORA_VISIBLE_S = 10                      # el aviso de conexión se ve 10 s...
 PILDORA_DESVANECE_S = 1.2                   # ...y luego se desvanece en este tiempo
+TAM_BOTON_FS = 44                           # botón oculto de pantalla completa (arriba a la derecha)
+ZONA_FS = 80                                # zona sensible: el botón aparece al pasar el mouse por aquí
 
 
 class VistaEnVivo:
@@ -92,8 +116,8 @@ class VistaEnVivo:
         v.geometry(f"{ANCHO_CAMARA}x{ALTO_CAMARA}+{x}+{y}")
         v.protocol("WM_DELETE_WINDOW", self.cerrar_camara)
         # F11 pantalla completa; Esc sale de pantalla completa
-        v.bind("<F11>", lambda e: v.attributes("-fullscreen", not bool(v.attributes("-fullscreen"))))
-        v.bind("<Escape>", lambda e: v.attributes("-fullscreen", False))
+        v.bind("<F11>", lambda e: self.alternar_pantalla_completa())
+        v.bind("<Escape>", lambda e: self.alternar_pantalla_completa(False))
 
         self._armar_camara()
         self.motor.visible = True                   # el motor analiza más rápido mientras se mira
@@ -150,6 +174,11 @@ class VistaEnVivo:
         self.lbl_video = tk.Label(v, bg=cine, fg="#C5CDD8", font=self.f(14), text=self.t("live_connecting"))
         self.lbl_video.pack(fill="both", expand=True, padx=24, pady=(18, 14))
         self.lbl_video.bind("<Button-1>", self._clic_video)
+        # Botón oculto de pantalla completa: solo aparece con el mouse en la esquina superior derecha
+        self.lbl_video.bind("<Motion>", self._mover_sobre_video)
+        self.lbl_video.bind("<Leave>", lambda e: self._mostrar_boton_fs(False))
+        self._boton_fs_visible = False
+        self._cuadro_tam = None                      # tamaño del último cuadro dibujado
         self._foto_video, self._n_video = None, -1   # se repinta desde cero
         self._cine = cine
         self._pill_img = None                        # píldora EN VIVO ya dibujada (RGBA)
@@ -213,6 +242,10 @@ class VistaEnVivo:
         pill = self._pill_visible()
         if pill is not None:
             img.paste(pill, (20, 20), pill)
+        self._cuadro_tam = (w, h)
+        if self._boton_fs_visible:
+            boton = self._icono_fs()
+            img.paste(boton, (w - TAM_BOTON_FS - 16, 16), boton)
         self._tarjeta_caja = None
         if self._tarjeta_img is not None:
             tw, th = self._tarjeta_img.size
@@ -236,8 +269,57 @@ class VistaEnVivo:
         pill.putalpha(pill.getchannel("A").point(lambda a: int(a * opacidad)))
         return pill
 
+    # ---------- Botón oculto de pantalla completa ----------
+    def _en_zona_fs(self, e):
+        """True si el mouse (o el toque) está en la esquina superior derecha del video."""
+        w, h = self._cuadro_tam or (self.lbl_video.winfo_width(), self.lbl_video.winfo_height())
+        dx = (self.lbl_video.winfo_width() - w) / 2
+        dy = (self.lbl_video.winfo_height() - h) / 2
+        x, y = e.x - dx, e.y - dy
+        return w - ZONA_FS <= x <= w and 0 <= y <= ZONA_FS
+
+    def _mover_sobre_video(self, e):
+        self._mostrar_boton_fs(self._en_zona_fs(e))
+
+    def _mostrar_boton_fs(self, si):
+        if si != self._boton_fs_visible:
+            self._boton_fs_visible = si
+            self._n_video = -1                       # se repinta con el próximo cuadro
+            try:
+                self.lbl_video.configure(cursor="hand2" if si else "")
+            except tk.TclError:
+                pass
+
+    def _icono_fs(self):
+        """Ícono del botón según el estado (entrar o salir de pantalla completa), en caché."""
+        salir = self._en_pantalla_completa()
+        if not hasattr(self, "_iconos_fs"):
+            self._iconos_fs = {}
+        if salir not in self._iconos_fs:
+            self._iconos_fs[salir] = icono_pantalla_completa(TAM_BOTON_FS, salir)
+        return self._iconos_fs[salir]
+
+    def _en_pantalla_completa(self):
+        try:
+            return self.camara_abierta() and bool(self._ventana_cam.attributes("-fullscreen"))
+        except tk.TclError:
+            return False
+
+    def alternar_pantalla_completa(self, valor=None):
+        """Pone la ventana de la cámara en pantalla completa (o la saca). Sin `valor`, alterna."""
+        if not self.camara_abierta():
+            return
+        if valor is None:
+            valor = not self._en_pantalla_completa()
+        self._ventana_cam.attributes("-fullscreen", valor)
+        self._n_video = -1                           # el ícono cambia en el próximo cuadro
+
     def _clic_video(self, e):
-        """Tocar la tarjeta de nuevo avistamiento la cierra antes de tiempo."""
+        """Clic en la esquina superior derecha: pantalla completa. Tocar la tarjeta de
+        nuevo avistamiento la cierra antes de tiempo."""
+        if self._en_zona_fs(e):
+            self.alternar_pantalla_completa()
+            return
         caja = self._tarjeta_caja
         if not caja:
             return
