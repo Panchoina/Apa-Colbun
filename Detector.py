@@ -11,10 +11,11 @@
 # detecta nada: lee los avistamientos desde la base y muestra lo que llega.
 #
 # En esta carpeta (servidor/) hace falta:
-#   - best.pt y, si no hay cámara, Aves.mp4
+#   - best.pt (o best.engine) y, si no hay cámara, el video de respaldo
 #   - la variable DB_PASSWORD (y DB_HOST si la base está en otro PC)
 #   - pip install -r requirements.txt
-# Para que arranque solo con Windows: Iniciar_Detector.bat
+# Para que arranque solo: en Ubuntu/Jetson, detector.service (ver iniciar_detector.sh);
+# en Windows, Iniciar_Detector.bat
 #
 # Además comparte por la red el video que está analizando (Componentes/Transmision.py),
 # para que la ventana "en vivo" del cliente muestre lo mismo que ve el detector.
@@ -28,7 +29,7 @@
 import queue
 import time
 # Traemos en variables todo lo que necesitamos de las configuraciones
-from Config import (DURACION_VOTACION, INTERVALO_REGISTRO, PUERTO_VIDEO, UMBRAL_CONFIANZA,URL_CAMARA, VIDEO_RESPALDO, VOTOS_MINIMOS)
+from Config import (ANCHO_VIDEO, CALIDAD_VIDEO, DETECCIONES_POR_SEGUNDO, DURACION_VOTACION, FPS_VIDEO, INTERVALO_REGISTRO, MODELO, PUERTO_VIDEO, UMBRAL_CONFIANZA, URL_CAMARA, VIDEO_RESPALDO, VOTOS_MINIMOS)
 from Componentes.Camara import MotorDeteccion
 from Componentes.ConfigRemota import ConfigRemota
 from Componentes.Transmision import TransmisionVideo
@@ -42,16 +43,17 @@ def main():
     print(" Detector de aves — Parque Angostura")
     print(f" Cámara: {c['url_camara']}")
     print(f" Respaldo: {VIDEO_RESPALDO}")
+    print(f" Modelo: {MODELO}")
     print(f" Votación: {c['votos']} votos mínimos en {DURACION_VOTACION} s, umbral {c['umbral']}")
     print(f" (valores tomados de: {ORIGENES[config.origen]})")
     print(" Ctrl + C para detener")
     print("=" * 60)
     # Mandamos las variables para que el motor yolo los tome
-    motor = MotorDeteccion(url=c["url_camara"], video_respaldo=VIDEO_RESPALDO, umbral=c["umbral"], espera_siguiente_votacion=INTERVALO_REGISTRO, duracion_votacion=DURACION_VOTACION, min_votos=c["votos"])
+    motor = MotorDeteccion(url=c["url_camara"], video_respaldo=VIDEO_RESPALDO, ruta_modelo=MODELO, umbral=c["umbral"], espera_siguiente_votacion=INTERVALO_REGISTRO, duracion_votacion=DURACION_VOTACION, min_votos=c["votos"], detecciones_por_segundo=DETECCIONES_POR_SEGUNDO)
     config.motor = motor                    # desde ahora los cambios del panel se aplican al motor
     motor.iniciar()
     # Mandamos los datos para la transmision del servidor
-    transmision = TransmisionVideo(motor, puerto=PUERTO_VIDEO, config=config)
+    transmision = TransmisionVideo(motor, puerto=PUERTO_VIDEO, fps=FPS_VIDEO, calidad=CALIDAD_VIDEO, ancho_max=ANCHO_VIDEO, config=config)
     transmision.iniciar()
     # Contador que cuenta los avistamientos contables
     contador = 0
@@ -59,15 +61,16 @@ def main():
         while True:
             # Los avistamientos ya quedaron guardados en la base; aquí solo se informan
             try:
-                # Traemos la variable self.eventos
+                # Esperamos (máx. 1 s) un avistamiento confirmado por el motor
                 ev = motor.eventos.get(timeout=1)
                 # Agregamos 1 al contador de avistamientos
                 contador += 1
                 print(f"[DETECTOR] #{contador} {ev['clase']} a las {ev['momento']:%H:%M:%S}")
             except queue.Empty:
                 pass
-            _, estado = motor.obtener_estado()
-            if estado == "error":
+            # Solo se reinicia si el hilo del motor murió por un error. Si lo que pasa es que
+            # no hay cámara ni video de respaldo, el motor sigue vivo y reintenta la cámara solo.
+            if not motor.activo():
                 print("[ERROR] El motor se detuvo. Se reintenta en 10 segundos…")
                 time.sleep(10)
                 motor.reiniciar()

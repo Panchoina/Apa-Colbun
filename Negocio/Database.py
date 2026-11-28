@@ -9,6 +9,7 @@
 #   DB_USER       opcional (por defecto postgres)
 #
 # En Windows se guardan una vez con:   setx DB_PASSWORD "la_contraseña"
+# En Ubuntu/Jetson: ./iniciar_detector.sh instalar  (las guarda en ~/.config/detector-aves.env)
 # =====================================================================
 import os
 
@@ -34,10 +35,3 @@ def obtener_conexion():
         connect_timeout=5                           # segundos antes de rendirse si no responde
     )
 
-
-def probar_conexion():
-    """Devuelve (nombre de la base, versión de PostgreSQL). Sirve para comprobar la conexión."""
-    with obtener_conexion() as conexion:
-        with conexion.cursor() as cursor:
-            cursor.execute("SELECT current_database(), version()")
-            return cursor.fetchone()

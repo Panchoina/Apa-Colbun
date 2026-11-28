@@ -21,7 +21,8 @@ import os
 import threading
 import time
 
-BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))              # carpeta servidor/
+from Config import BASE_DIR
+
 ARCHIVO = os.path.join(BASE_DIR, "config_deteccion.json")                           # un .json donde guardamos las ips           
 CLAVES = ("url_camara", "umbral", "votos")                                          # Claves que se usaran para las configuraciones base
 UMBRAL_MIN, UMBRAL_MAX = 0.05, 0.99                                                 # Umbral maximo y minimo al escanear aves
@@ -40,7 +41,7 @@ def validar(url_camara, umbral, votos):
     if not VOTOS_MIN <= votos <= VOTOS_MAX:
         raise ValueError(f"Los votos deben estar entre {VOTOS_MIN} y {VOTOS_MAX}")
     return {"url_camara": url_camara, "umbral": umbral, "votos": votos}
-# Que?
+# Firma para comprobar que el cambio viene del panel del personal (y no de otro PC de la red)
 def firmar(clave, tiempo, cuerpo):
     """Firma HMAC-SHA256 de (tiempo + cuerpo) con la contraseña compartida."""
     # Encodeamos la clave con encode("utf-8")
@@ -73,7 +74,7 @@ class ConfigRemota:
             vigente = self.base
             # De donde se saco
             origen = "config_py"
-        # En el caso que datos no sea un diccionario
+        # Alguien editó Config.py después del último cambio del panel: manda Config.py
         elif datos.get("base") != self.base:
             # usamos la configuracion base
             vigente = self.base
@@ -133,5 +134,4 @@ class ConfigRemota:
             if nueva["url_camara"] != anterior["url_camara"]:
                 print("[CONFIG] Nueva cámara: reconectando…")
             # configurar() solo reconecta si cambió la cámara; umbral y votos rigen al tiro
-            self.motor.configurar(url=nueva["url_camara"], umbral=nueva["umbral"])
-            self.motor.min_votos = nueva["votos"]
+            self.motor.configurar(url=nueva["url_camara"], umbral=nueva["umbral"], votos=nueva["votos"])

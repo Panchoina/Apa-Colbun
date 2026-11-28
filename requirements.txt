@@ -2,8 +2,15 @@
 opencv-python
 numpy
 ultralytics
-supervision
 psycopg[binary]
 
-# Opcional (PC con tarjeta NVIDIA): YOLO corre en la GPU.
+# ---- PC con Windows/Linux y tarjeta NVIDIA ----
 # pip install --force-reinstall --no-deps torch==2.14.1 torchvision==0.29.1 --index-url https://download.pytorch.org/whl/cu130
+#
+# ---- Jetson (Ubuntu con JetPack) ----
+# NO usar el torch normal de pip: en la Jetson no ve la GPU. Hay que instalar el torch y
+# torchvision que publica NVIDIA para tu versión de JetPack (ver la guía "NVIDIA Jetson"
+# de Ultralytics). Con eso funcionando, convertir el modelo a TensorRT una vez:
+#   yolo export model=best.pt format=engine half=True
+# Para que la Jetson rinda al máximo: modo de máxima potencia (sudo nvpmodel -q muestra el
+# actual; en la mayoría de los modelos es  sudo nvpmodel -m 0) y luego  sudo jetson_clocks

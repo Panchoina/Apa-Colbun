@@ -17,6 +17,7 @@ from datetime import datetime
 
 import cv2
 
+from Config import BASE_DIR
 from Negocio.Database import obtener_conexion
 
 # Equivalencia entre las clases del modelo YOLO (best.pt) y el id_ave de PostgreSQL.
@@ -32,8 +33,6 @@ CLASES_AVE = {
     "Yeco": 8
 }
 
-# Carpeta raíz del servidor y carpeta de capturas
-BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 CARPETA_CAPTURAS = os.path.join(BASE_DIR, "Capturas")
 
 _COLUMNA_FOTO = {"lista": False}
@@ -47,34 +46,31 @@ def asegurar_columna_foto(cursor):
         _COLUMNA_FOTO["lista"] = True
 
 
-def foto_a_bytes(frame, calidad=88):
-    """Imagen de OpenCV -> bytes JPEG (para guardarla en la base)."""
+def a_jpeg(frame, calidad=88):
+    """Imagen de OpenCV -> bytes JPEG. Se usa la misma para el archivo y para la base."""
     if frame is None:
         return None
     ok, datos = cv2.imencode(".jpg", frame, [cv2.IMWRITE_JPEG_QUALITY, calidad])
     return datos.tobytes() if ok else None
 
 
-# Guarda la foto de la captura cuando se confirma un ave y devuelve el NOMBRE del archivo
-def guardar_captura(nombre_ave, frame):
-    """La foto queda en Capturas/<especie>/<archivo>. En la base se guarda solo <archivo>
-    (igual que ave.urlimagen): la carpeta se deduce del ave, así la ruta no depende de
-    si este PC usa Windows (\\) o Linux (/)."""
+def guardar_captura(nombre_ave, jpeg):
+    """Guarda la foto (bytes JPEG) en Capturas/<especie>/<archivo> y devuelve <archivo>.
+    En la base se guarda solo <archivo> (igual que ave.urlimagen): la carpeta se deduce
+    del ave, así la ruta no depende de si este PC usa Windows (\\) o Linux (/)."""
+    if not jpeg:
+        print("[ERROR] No se pudo codificar la captura.")
+        return None
     try:
-        # Crear carpeta de la especie.
         carpeta_ave = os.path.join(CARPETA_CAPTURAS, nombre_ave)
         os.makedirs(carpeta_ave, exist_ok=True)
-        # Generar nombre único para la fotografía.
-        fecha = datetime.now()
-        nombre_archivo = f"{nombre_ave}_{fecha.strftime('%Y%m%d_%H%M%S_%f')}.jpg"
+        nombre_archivo = f"{nombre_ave}_{datetime.now():%Y%m%d_%H%M%S_%f}.jpg"
         ruta_completa = os.path.join(carpeta_ave, nombre_archivo)
-        # Guardar fotografía.
-        if not cv2.imwrite(ruta_completa, frame):
-            print("[ERROR] No se pudo guardar la captura.")
-            return None
+        with open(ruta_completa, "wb") as archivo:
+            archivo.write(jpeg)
         print(f"[OK] Captura guardada: {os.path.relpath(ruta_completa, BASE_DIR)}")
         return nombre_archivo
-    except Exception as error:
+    except OSError as error:
         print(f"[ERROR] Al guardar captura: {error}")
         return None
 

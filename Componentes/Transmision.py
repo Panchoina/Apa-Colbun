@@ -14,8 +14,7 @@ con OpenCV igual que antes:
 
 El video viaja al ritmo real de la cámara (o del video de respaldo): cada cuadro se
 manda apenas el motor lo publica. YOLO corre aparte (Camara.py), así que una detección
-lenta ya no entrecorta el video. Mientras alguien mira, YOLO analiza hasta ~30 cuadros
-por segundo; si nadie mira, unos 4.
+lenta ya no entrecorta el video.
 """
 import json
 import socket
@@ -29,18 +28,18 @@ _LIMITE = b"cuadro"
 
 
 class TransmisionVideo:
-    def __init__(self, motor, puerto=8090, fps=30, calidad=75, ancho_max=960, config=None):
+    def __init__(self, motor, puerto=8090, fps=30, calidad=85, ancho_max=1280, config=None):
         self.motor = motor
         self.config = config            # ConfigRemota (cambios desde el panel del cliente)
         self.puerto = puerto
         self.fps = fps
         self.calidad = calidad
         self.ancho_max = ancho_max      # se achica el video para que viaje liviano por la red
+                                        # (los valores se ajustan en Config.py)
 
         self._lock = threading.Lock()
         self._jpeg = None               # último cuadro del motor ya convertido a JPEG
         self._n = 0                     # número (del motor) del cuadro que está en _jpeg
-        self._espectadores = 0
         self._servidor = None
 
     # ---------- arranque / cierre ----------
@@ -77,13 +76,6 @@ class TransmisionVideo:
                 if ok:
                     self._jpeg = datos.tobytes()
             return self._jpeg, self._n
-
-    def _espectador(self, delta):
-        with self._lock:
-            self._espectadores += delta
-            mirando = self._espectadores > 0
-        self.motor.visible = mirando     # con alguien mirando, el motor va a ~30 cuadros/s
-        return mirando
 
 
 class _Manejador(BaseHTTPRequestHandler):
@@ -137,7 +129,6 @@ class _Manejador(BaseHTTPRequestHandler):
             self.connection.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
         except OSError:
             pass
-        dueno._espectador(+1)
         print(f"[INFO] Interfaz mirando el video: {self.client_address[0]}")
         enviado = -1
         ultimo_envio = 0.0
@@ -162,7 +153,6 @@ class _Manejador(BaseHTTPRequestHandler):
         except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, OSError):
             pass                         # la interfaz cerró la ventana o se cortó la red
         finally:
-            dueno._espectador(-1)
             print(f"[INFO] Interfaz dejó de mirar el video: {self.client_address[0]}")
 
     def log_message(self, formato, *args):
