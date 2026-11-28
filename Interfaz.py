@@ -31,7 +31,7 @@ from PIL import Image
 
 import Estilo
 import Idiomas
-from Config import (ALTO_INICIAL, ALTO_MINIMO, ANCHO_COMPACTO, ANCHO_INICIAL, ANCHO_MINIMO,
+from Config import (VOZ_INICIAL, ALTO_INICIAL, ALTO_MINIMO, ANCHO_COMPACTO, ANCHO_INICIAL, ANCHO_MINIMO,
                     CARPETA_FUENTES, INTERVALO_REGISTRO, REVISION_AVISTAMIENTOS_S,
                     UMBRAL_CONFIANZA, URL_CAMARA, VIDEO_RESPALDO, obtener_ruta_sonido)
 from Componentes.Narrador import Narrador               # voz de la aplicación (accesibilidad)
@@ -74,6 +74,7 @@ class PanelAves(Diseno, Narracion, Pasaporte, VistaInicio, VistaDetalle, VistaTr
         # ---------- Preferencias del visitante ----------
         self.lang, self.escala, self.tema = Idiomas.IDIOMA_INICIAL, 1.0, "claro"
         self.contraste = self.narrar = self.subtitulos = False
+        self.voz = VOZ_INICIAL              # voz del narrador: "mujer" u "hombre"
 
         # ---------- Estado de la navegación ----------
         self.vista, self.ave_actual, self.admin = "inicio", None, False
@@ -133,7 +134,7 @@ class PanelAves(Diseno, Narracion, Pasaporte, VistaInicio, VistaDetalle, VistaTr
 
         self.temas = Estilo.registrar_temas(self.app.style)
         self.fuentes = Estilo.elegir_fuentes()
-        self.narrador = Narrador()
+        self.narrador = Narrador(voz=self.voz)
 
         # ---------- Variables de la configuración (persisten entre vistas) ----------
         self.v_lang = tk.StringVar(value=self.lang)
@@ -142,6 +143,7 @@ class PanelAves(Diseno, Narracion, Pasaporte, VistaInicio, VistaDetalle, VistaTr
         self.v_contraste = tk.BooleanVar(value=self.contraste)
         self.v_narrar = tk.BooleanVar(value=self.narrar)
         self.v_subs = tk.BooleanVar(value=self.subtitulos)
+        self.v_voz = tk.StringVar(value=self.voz)
 
         self.root = tk.Frame(self.app)
         self.root.pack(fill="both", expand=True)

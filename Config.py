@@ -17,6 +17,14 @@ BASE_DIR = os.path.dirname(os.path.abspath(__file__))           # carpeta raíz 
 CARPETA_IMAGENES = os.path.join(BASE_DIR, "Style", "Image")     # fotos de referencia de las aves
 CARPETA_SONIDOS = os.path.join(BASE_DIR, "Style", "Sound")      # cantos de las aves (.mp3)
 CARPETA_VOZ = os.path.join(BASE_DIR, "Style", "Voz")            # voces de Kokoro TTS (.wav)
+# Voces del narrador (se eligen en Configuración). Cada una guarda sus audios en
+# Style/Voz/<voz>/<idioma>/  ·  Nombres de voces de Kokoro-82M: ef_/em_ = español
+# femenina/masculina, af_/am_ = inglés (EE. UU.) femenina/masculina.
+VOCES_NARRADOR = {
+    "mujer": {"es": "ef_dora", "en": "af_heart"},
+    "hombre": {"es": "em_alex", "en": "am_michael"},
+}
+VOZ_INICIAL = "mujer"
 CARPETA_FUENTES = os.path.join(BASE_DIR, "Style", "Fonts")      # Montserrat .ttf (opcional)
 RUTA_LOGO = os.path.join(BASE_DIR, "Style", "Brand", "logo_colbun.png")
 # Foto de fondo de la portada del inicio (paisaje del humedal). Si no existe, se usa
@@ -78,8 +86,9 @@ def obtener_ruta_sonido(nombre_archivo):
     return ruta if os.path.isfile(ruta) else None
 
 
-def obtener_ruta_audio_voz(texto, idioma="es"):
-    """Ruta del .wav pre-generado para `texto` en `idioma` (exista o no el archivo).
+def obtener_ruta_audio_voz(texto, idioma="es", voz=VOZ_INICIAL):
+    """Ruta del .wav pre-generado para `texto` en `idioma` con la `voz` elegida ("mujer" u
+    "hombre"), exista o no el archivo: Style/Voz/<voz>/<idioma>/<hash>.wav
     El nombre es un resumen (hash) del texto ya limpio: si el texto cambia aunque sea una
     letra, cambia el archivo y la voz se vuelve a generar. No cambiar esta función, o los
     audios ya generados dejan de encontrarse."""
@@ -89,4 +98,5 @@ def obtener_ruta_audio_voz(texto, idioma="es"):
     limpio = re.sub(r"[^\w\s.,!?:'’¿¡/·\-()«»\"“”]", " ", str(texto))
     limpio = re.sub(r"\s+", " ", limpio).strip()
     h = hashlib.sha256(f"{idioma_norm}:{limpio}".encode("utf-8")).hexdigest()[:16]
-    return os.path.join(CARPETA_VOZ, idioma_norm, f"{h}.wav")
+    voz = voz if voz in VOCES_NARRADOR else VOZ_INICIAL
+    return os.path.join(CARPETA_VOZ, voz, idioma_norm, f"{h}.wav")

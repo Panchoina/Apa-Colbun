@@ -16,6 +16,9 @@
 #   python pregenerar_audios.py --idioma es         # solo español (o 'en')
 #   python pregenerar_audios.py --categoria trivia  # solo trivias (o 'aves', 'interfaz')
 #   python pregenerar_audios.py --limpiar           # borra los .wav que ya no se usan
+#   python pregenerar_audios.py --voz hombre        # solo la voz de hombre (o 'mujer')
+#
+# Cada voz queda en su carpeta: Style/Voz/mujer/<idioma>/ y Style/Voz/hombre/<idioma>/.
 #
 # Lo que NO se puede pre-generar entero: la lectura de cada pregunta de la trivia, porque
 # las opciones se mezclan al azar. Esas frases las genera Kokoro en el momento (y quedan
@@ -31,11 +34,10 @@ if BASE_DIR not in sys.path:
     sys.path.insert(0, BASE_DIR)
 
 import Idiomas
-from Config import CARPETA_VOZ, SELLO_MIN_ACIERTOS, obtener_ruta_audio_voz
+from Config import CARPETA_VOZ, SELLO_MIN_ACIERTOS, VOCES_NARRADOR, obtener_ruta_audio_voz
 from Negocio import Catalogo
 
 REPO_ID = "hexgrad/Kokoro-82M"
-VOCES = {"es": "ef_dora", "en": "af_heart"}
 CODIGO_KOKORO = {"es": "e", "en": "a"}
 PREGUNTAS_POR_RONDA = 5             # igual que Vistas/Trivia.py (_sorteo)
 MAX_LETRAS_ETIQUETA = 60            # igual que Vistas/Narracion.py (textos al pasar el mouse)
@@ -57,8 +59,9 @@ def _aves(idioma):
         return aves
 
 
-def recolectar_textos(categoria="todas", idioma_filtro="todos"):
-    """Lista de (idioma, texto, etiqueta) con todo lo que dice la app."""
+def recolectar_textos(categoria="todas", idioma_filtro="todos", voz_filtro="ambas"):
+    """Lista de (idioma, texto, etiqueta, ruta, voz) con todo lo que dice la app, una vez
+    por cada voz del narrador."""
     items = []
     for idioma in ("es", "en"):
         if idioma_filtro not in ("todos", idioma):
@@ -102,13 +105,16 @@ def recolectar_textos(categoria="todas", idioma_filtro="todos"):
                     for ganados in range(1, n_aves + 1):
                         items.append((idioma, base + " " + t["voz_sello"].format(n=ganados, total=n_aves),
                                       f"Puntaje {n}/{total} + sello {ganados}/{n_aves}"))
-    # Sin repetidos
+    # Sin repetidos (y una copia por cada voz)
     vistos, unicos = set(), []
-    for idioma, texto, etiqueta in items:
-        ruta = obtener_ruta_audio_voz(texto, idioma)
-        if ruta and ruta not in vistos:
-            vistos.add(ruta)
-            unicos.append((idioma, texto, etiqueta, ruta))
+    for voz in VOCES_NARRADOR:
+        if voz_filtro not in ("ambas", voz):
+            continue
+        for idioma, texto, etiqueta in items:
+            ruta = obtener_ruta_audio_voz(texto, idioma, voz)
+            if ruta and ruta not in vistos:
+                vistos.add(ruta)
+                unicos.append((idioma, texto, f"[{voz}] {etiqueta}", ruta, voz))
     return unicos
 
 
@@ -121,17 +127,18 @@ def tamano_mb(carpeta):
 
 def limpiar_sobrantes(items):
     """Borra los .wav que no corresponden a ningún texto actual."""
-    usados = {os.path.normcase(os.path.abspath(r)) for *_, r in items}
+    usados = {os.path.normcase(os.path.abspath(r)) for _, _, _, r, _ in items}
     borrados = 0
-    for idioma in ("es", "en"):
-        carpeta = os.path.join(CARPETA_VOZ, idioma)
-        if not os.path.isdir(carpeta):
-            continue
-        for f in os.listdir(carpeta):
-            ruta = os.path.join(carpeta, f)
-            if f.endswith(".wav") and os.path.normcase(os.path.abspath(ruta)) not in usados:
-                os.remove(ruta)
-                borrados += 1
+    for voz in VOCES_NARRADOR:
+        for idioma in ("es", "en"):
+            carpeta = os.path.join(CARPETA_VOZ, voz, idioma)
+            if not os.path.isdir(carpeta):
+                continue
+            for f in os.listdir(carpeta):
+                ruta = os.path.join(carpeta, f)
+                if f.endswith(".wav") and os.path.normcase(os.path.abspath(ruta)) not in usados:
+                    os.remove(ruta)
+                    borrados += 1
     print(f"[OK] Se borraron {borrados} audios que ya no se usan.")
 
 
@@ -139,10 +146,10 @@ def main(args):
     print("=" * 70)
     print("  PRE-GENERADOR DE VOCES KOKORO TTS — PARQUE ANGOSTURA")
     print("=" * 70)
-    items = recolectar_textos(args.categoria, args.idioma)
+    items = recolectar_textos(args.categoria, args.idioma, args.voz)
     if args.limpiar:
-        if args.categoria != "todas" or args.idioma != "todos":
-            print("[ERROR] --limpiar solo se puede usar sin --categoria ni --idioma.")
+        if args.categoria != "todas" or args.idioma != "todos" or args.voz != "ambas":
+            print("[ERROR] --limpiar solo se puede usar sin --categoria, --idioma ni --voz.")
             return
         limpiar_sobrantes(items)
     pendientes = [it for it in items if args.forzar or not os.path.isfile(it[3])]
@@ -171,8 +178,9 @@ def main(args):
         from Componentes.Narrador import guardar_wav, limpiar_texto
         es = KPipeline(lang_code=CODIGO_KOKORO["es"], repo_id=REPO_ID, device=device)
         en = KPipeline(lang_code=CODIGO_KOKORO["en"], repo_id=REPO_ID, model=es.model, device=device)
-        es.load_voice(VOCES["es"])
-        en.load_voice(VOCES["en"])
+        for voces in VOCES_NARRADOR.values():
+            es.load_voice(voces["es"])
+            en.load_voice(voces["en"])
     except Exception as error:
         print(f"[ERROR] No se pudo cargar Kokoro TTS: {error}")
         return
@@ -180,10 +188,11 @@ def main(args):
     import numpy as np
 
     inicio, errores = time.time(), 0
-    for i, (idioma, texto, etiqueta, ruta) in enumerate(pendientes, 1):
+    for i, (idioma, texto, etiqueta, ruta, voz) in enumerate(pendientes, 1):
         t0 = time.time()
         try:
-            trozos = [r.output.audio for r in pipelines[idioma](limpiar_texto(texto), voice=VOCES[idioma], speed=1.0)
+            nombre_voz = VOCES_NARRADOR[voz][idioma]
+            trozos = [r.output.audio for r in pipelines[idioma](limpiar_texto(texto), voice=nombre_voz, speed=1.0)
                       if r.output is not None and r.output.audio is not None]
             if not trozos:
                 raise RuntimeError("Kokoro no devolvió audio")
@@ -208,6 +217,7 @@ if __name__ == "__main__":
     p = argparse.ArgumentParser(description="Pre-genera los audios de voz (Kokoro TTS).")
     p.add_argument("--device", choices=["auto", "cuda", "cpu"], default="auto")
     p.add_argument("--idioma", choices=["todos", "es", "en"], default="todos")
+    p.add_argument("--voz", choices=["ambas", "mujer", "hombre"], default="ambas")
     p.add_argument("--categoria", choices=["todas", "aves", "interfaz", "trivia"], default="todas")
     p.add_argument("--forzar", action="store_true", help="vuelve a generar aunque ya existan")
     p.add_argument("--limpiar", action="store_true", help="borra los audios que ya no se usan")

@@ -7,17 +7,20 @@
 #
 # Contiene: abrir/cerrar la ventana, pintar el video (limpio, sin recuadros), la
 # tarjeta no invasiva de "nuevo avistamiento", el desvanecimiento de los avisos
-# (se ven 10 s y se esfuman) y el botón oculto de pantalla completa (arriba a la derecha).
+# (se ven 10 s y se esfuman) y el logo de Colbún arriba a la derecha, que es también el
+# botón "oculto" de pantalla completa (al tocarlo entra o sale de pantalla completa).
 # Es una parte de la clase PanelAves (Interfaz.py): sus métodos usan `self`
 # para acceder a la aplicación, los colores (self.p), los textos (self.t) y el resto.
 # =====================================================================
+import os
 import time
 import tkinter as tk
 
 from PIL import Image, ImageDraw, ImageOps, ImageTk
 
 import Estilo
-from Config import ALTO_CAMARA, ANCHO_CAMARA
+from Componentes import Efectos
+from Config import ALTO_CAMARA, ANCHO_CAMARA, RUTA_LOGO
 
 try:
     import cv2
@@ -56,34 +59,14 @@ def icono_tachado(tipo, tam, color, fondo, raya):
     return im.resize((tam, tam), Image.LANCZOS)
 
 
-def icono_pantalla_completa(tam, salir=False):
-    """Botón cuadrado oscuro con 4 esquinas blancas: hacia afuera (entrar a pantalla
-    completa) o hacia adentro (`salir=True`). Dibujado a 4x para que los bordes queden suaves."""
-    lado = tam * 4
-    im = Image.new("RGBA", (lado, lado), (0, 0, 0, 0))
-    d = ImageDraw.Draw(im)
-    d.rounded_rectangle((0, 0, lado - 1, lado - 1), radius=lado // 4, fill=(6, 22, 34, 200))
-    u = lado / 32
-    g = int(2.6 * u)                                # grosor de las líneas
-    a, b, largo = 9 * u, 23 * u, 5 * u              # dónde van las esquinas y su largo
-    for cx, sx in ((a, 1), (b, -1)):
-        for cy, sy in ((a, 1), (b, -1)):
-            if salir:                               # esquinas apuntando hacia adentro
-                sx, sy = -sx, -sy
-            d.line([(cx, cy), (cx + sx * largo, cy)], fill="#FFFFFF", width=g)
-            d.line([(cx, cy), (cx, cy + sy * largo)], fill="#FFFFFF", width=g)
-            if salir:
-                sx, sy = -sx, -sy
-    return im.resize((tam, tam), Image.LANCZOS)
-
-
 REFRESCO_VIDEO_MS = 30                      # cada cuánto se revisa si hay un cuadro nuevo
 AVISO_VISIBLE_MS = 10000                    # la píldora y la tarjeta se ven 10 s...
 DESVANECER_MS = 1200                        # ...y luego se desvanecen en este tiempo
 PASOS_DESVANECER = 15                       # cuadros del desvanecimiento (~80 ms cada uno)
 TARJETA_VISIBLE_MS = AVISO_VISIBLE_MS       # cuánto dura la tarjeta de "nuevo avistamiento"
-TAM_BOTON_FS = 44                           # botón oculto de pantalla completa (px)
-ZONA_FS = 90                                # esquina sensible: el botón aparece al pasar por aquí
+ALTO_LOGO_FS = 34                           # alto del logo de Colbún sobre el video (px)
+PAD_LOGO_FS = (14, 9)                       # margen de la placa oscura alrededor del logo
+REVISION_LOGO_MS = 1000                     # cada cuánto se ajusta la placa al color del video
 
 
 class VistaEnVivo:
@@ -204,16 +187,15 @@ class VistaEnVivo:
         for w in (t, self.cam_foto, textos, *textos.winfo_children()):
             w.bind("<Button-1>", lambda e: self._ocultar_tarjeta())
 
-        # ---------- Botón OCULTO de pantalla completa (arriba a la derecha) ----------
-        # No se ve: aparece solo cuando el mouse pasa por la esquina superior derecha del
-        # video. En pantalla táctil basta con tocar esa esquina.
-        self.boton_fs = tk.Label(marco, bd=0, highlightthickness=0, cursor="hand2", bg=p["VIDEO"])
+        # ---------- Logo de Colbún = botón "oculto" de pantalla completa ----------
+        # Para el visitante es solo el logo de la marca; al tocarlo, la ventana entra o
+        # sale de pantalla completa (también con F11 / Esc).
+        self.boton_fs = tk.Label(marco, bd=0, highlightthickness=0, bg=p["VIDEO"])
         self.boton_fs.bind("<Button-1>", lambda e: self.alternar_pantalla_completa())
-        self.boton_fs.bind("<Leave>", lambda e: self._mostrar_boton_fs(False))
-        self._boton_fs_visible = False
-        self.lbl_video.bind("<Motion>", lambda e: self._mostrar_boton_fs(self._en_zona_fs(e)))
-        self.lbl_video.bind("<Leave>", self._salir_del_video)
-        self.lbl_video.bind("<Button-1>", self._clic_video)
+        self._clave_boton_fs = None
+        self._t_logo_fs = 0.0
+        self._dibujar_boton_fs(forzar=True)
+        self.boton_fs.place(relx=1.0, x=-16, y=16, anchor="ne")
 
     def _dibujar_franja(self, c, ancho):
         p = self.p
@@ -243,6 +225,10 @@ class VistaEnVivo:
             elif rgb is not None and n != self._n_video:      # solo si llegó un cuadro nuevo
                 self._n_video = n
                 self._rgb_video = rgb
+                ahora = time.monotonic()
+                if ahora - self._t_logo_fs > REVISION_LOGO_MS / 1000:   # placa del logo al color del video
+                    self._t_logo_fs = ahora
+                    self._dibujar_boton_fs()
                 img = Image.fromarray(rgb)
                 foto = self._foto_video
                 if foto is not None and (foto.width(), foto.height()) == img.size:
@@ -462,62 +448,69 @@ class VistaEnVivo:
     # =================================================================
     # Botón oculto de pantalla completa
     # =================================================================
-    def _en_zona_fs(self, e):
-        """True si el mouse (o el toque) está en la esquina superior derecha del video."""
-        return e.x >= self.lbl_video.winfo_width() - ZONA_FS and e.y <= ZONA_FS
+    def _cargar_logo_fs(self):
+        """Logo de Colbún para el video, como el del menú: espiral a color con el texto en
+        blanco (alto contraste: todo blanco). Se carga una vez por versión."""
+        version = "una_tinta" if self.contraste else "color"
+        if not hasattr(self, "_logos_fs"):
+            self._logos_fs = {}
+        if version not in self._logos_fs:
+            logo = None
+            if os.path.isfile(RUTA_LOGO):
+                try:
+                    alto = max(28, int(ALTO_LOGO_FS * self.escala))
+                    logo = (Efectos.logo_una_tinta(RUTA_LOGO, alto) if version == "una_tinta"
+                            else Efectos.logo_para_fondo_oscuro(RUTA_LOGO, alto))
+                except Exception as error:
+                    print(f"[AVISO] No se pudo cargar el logo de la cámara: {error}")
+            self._logos_fs[version] = logo
+        return self._logos_fs[version]
 
-    def _salir_del_video(self, e):
-        # Si el mouse pasó del video al botón no se oculta (el botón está encima del video)
-        try:
-            if self.boton_fs.winfo_containing(e.x_root, e.y_root) is self.boton_fs:
-                return
-        except (tk.TclError, KeyError):
-            pass
-        self._mostrar_boton_fs(False)
-
-    def _mostrar_boton_fs(self, si):
-        if si == self._boton_fs_visible:
+    def _dibujar_boton_fs(self, forzar=False):
+        """Logo sobre una placa oscura semitransparente de esquinas redondas. Como Tkinter no
+        tiene transparencia, la placa se "mezcla" con el color promedio del video que tiene
+        detrás (se recalcula cada ~1 s y solo se redibuja si ese color cambió)."""
+        logo = self._cargar_logo_fs()
+        if logo is None:
             return
-        self._boton_fs_visible = si
+        ancho, alto = logo.width + 2 * PAD_LOGO_FS[0], logo.height + 2 * PAD_LOGO_FS[1]
+        fondo = self._color_detras_esquina(ancho, alto)
+        clave = (fondo, ancho, alto, self.contraste)
+        if not forzar and clave == getattr(self, "_clave_boton_fs", None):
+            return
+        self._clave_boton_fs = clave
+        placa = Image.new("RGBA", (ancho * 4, alto * 4), (0, 0, 0, 0))
+        ImageDraw.Draw(placa).rounded_rectangle((0, 0, ancho * 4 - 1, alto * 4 - 1), radius=alto * 4 // 3,
+                                                fill=(6, 22, 34, 175))
+        placa = placa.resize((ancho, alto), Image.LANCZOS)
+        imagen = Image.new("RGB", (ancho, alto), Estilo.hex_a_rgb(fondo))
+        imagen.paste(placa, (0, 0), placa)
+        imagen.paste(logo, PAD_LOGO_FS, logo)
+        foto = ImageTk.PhotoImage(imagen)
         try:
-            if si:
-                self._dibujar_boton_fs()
-                self.boton_fs.place(relx=1.0, x=-16, y=16, anchor="ne")
-                self.boton_fs.lift()
-            else:
-                self.boton_fs.place_forget()
+            self.boton_fs.configure(image=foto, bg=fondo)
+            self.boton_fs.image = foto
         except tk.TclError:
             pass
 
-    def _dibujar_boton_fs(self):
-        """Ícono según el estado (entrar o salir), sobre el color del video que tiene detrás
-        (así las esquinas redondeadas no muestran un cuadrado)."""
-        salir = self._en_pantalla_completa()
-        fondo = self._color_detras_esquina()
-        icono = icono_pantalla_completa(TAM_BOTON_FS, salir)
-        base = Image.new("RGB", icono.size, Estilo.hex_a_rgb(fondo))
-        base.paste(icono, (0, 0), icono)
-        foto = ImageTk.PhotoImage(base)
-        self.boton_fs.configure(image=foto, bg=fondo)
-        self.boton_fs.image = foto
-
-    def _color_detras_esquina(self):
-        """Color promedio del video en la esquina superior derecha (donde va el botón)."""
+    def _color_detras_esquina(self, ancho, alto):
+        """Color promedio del video en la esquina superior derecha (donde va el logo)."""
         fondo = self.p["VIDEO"]
         rgb = self._rgb_video
         if rgb is None:
             return fondo
         try:
             ih, iw = rgb.shape[:2]
-            dx = (self.lbl_video.winfo_width() - iw) // 2
+            dx = (self.lbl_video.winfo_width() - iw) // 2       # el cuadro va centrado en el recuadro
             dy = (self.lbl_video.winfo_height() - ih) // 2
             x1 = self.lbl_video.winfo_width() - 16 - dx
-            x0, y0 = x1 - TAM_BOTON_FS, 16 - dy
-            x0, y0, x1, y1 = max(0, x0), max(0, y0), min(iw, x1), min(ih, y0 + TAM_BOTON_FS)
+            x0, y0 = x1 - ancho, 16 - dy
+            x0, y0, x1, y1 = max(0, x0), max(0, y0), min(iw, x1), min(ih, y0 + alto)
             if x1 <= x0 or y1 <= y0:
                 return fondo
-            zona = rgb[y0:y1:2, x0:x1:2].reshape(-1, 3).mean(axis=0)
-            return "#%02X%02X%02X" % tuple(int(c) for c in zona)
+            zona = rgb[y0:y1:3, x0:x1:3].reshape(-1, 3).mean(axis=0)
+            # Se redondea a múltiplos de 8: así pequeños cambios del video no obligan a redibujar
+            return "#%02X%02X%02X" % tuple(min(255, int(c) // 8 * 8) for c in zona)
         except Exception:
             return fondo
 
@@ -528,17 +521,10 @@ class VistaEnVivo:
             return False
 
     def alternar_pantalla_completa(self, valor=None):
-        """Pone la ventana de la cámara en pantalla completa (o la saca). Sin `valor`, alterna."""
+        """Pone la ventana de la cámara en pantalla completa (o la saca). Sin `valor`, alterna.
+        Se llama al tocar el logo de Colbún, con F11 y con Esc."""
         if not self.camara_abierta():
             return
         if valor is None:
             valor = not self._en_pantalla_completa()
         self._ventana_cam.attributes("-fullscreen", valor)
-        if self._boton_fs_visible:
-            self.app.after(150, self._dibujar_boton_fs)    # el ícono cambia (entrar ↔ salir)
-
-    def _clic_video(self, e):
-        """Tocar la esquina superior derecha del video alterna la pantalla completa
-        (en pantalla táctil no hay "pasar el mouse", así que el botón no alcanza a verse)."""
-        if self._en_zona_fs(e):
-            self.alternar_pantalla_completa()

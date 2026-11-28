@@ -1,8 +1,8 @@
 # =====================================================================
 # Vistas/Configuracion.py — pantallas de configuración del visitante.
 #
-# Contiene (diseño Figma): una sola página con 7 tarjetas (idioma, tamaño del texto,
-# narrador, alto contraste, tema, subtítulos y cámara en vivo), los botones de idioma y voz del
+# Contiene (diseño Figma): una sola página con 8 tarjetas (idioma, tamaño del texto,
+# narrador, voz del narrador, alto contraste, tema, subtítulos y cámara en vivo), los botones de idioma y voz del
 # encabezado y cambiar_config(), que aplica cualquier cambio.
 # Es una parte de la clase PanelAves (Interfaz.py): sus métodos usan `self`
 # para acceder a la ventana, los colores (self.p), los textos (self.t) y el resto.
@@ -14,6 +14,7 @@ from PIL import ImageTk
 import Estilo
 import Idiomas
 from Componentes import Efectos, Transicion
+from Config import VOZ_INICIAL
 from Negocio.Aves import aplicar_idioma_catalogo
 
 
@@ -42,7 +43,7 @@ class VistaConfiguracion:
 
     # ---------- Página de Configuración (diseño Figma) ----------
     def vista_config(self):
-        """Una sola página con 7 tarjetas: idioma, tamaño del texto, narrador, alto contraste,
+        """Una sola página con 8 tarjetas: idioma, tamaño del texto, narrador, voz del narrador, alto contraste,
         tema, subtítulos y cámara en vivo. Abajo, "Restablecer valores" y el acceso del personal."""
         p = self.p
         cont = self._scroll()
@@ -65,6 +66,10 @@ class VistaConfiguracion:
                                           self.pildora(f, self.t("test_voice"),
                                                        lambda: self.hablar(self.t("test_voice_text"), True),
                                                        p["HOVER"], p["TITULO"], bg, tam=10, padx=12, pady=6))),
+            # Voz del narrador: mujer u hombre (al elegir, se escucha una muestra)
+            (p["C3"], "🗣", self.t("voice_type"), self.t("voice_type_d"),
+             lambda f, bg: self.segmentado(f, self.v_voz, (("mujer", self.t("voice_female")),
+                                                           ("hombre", self.t("voice_male"))), cambiar, bg)),
             (Estilo.AMARILLO, "◐", self.t("contrast"), self.t("contrast_d"),
              lambda f, bg: self.interruptor_movil(f, self.v_contraste, cambiar, bg)),
             (p["ACCENT"], "☾", self.t("theme"), self.t("theme_note") if self.contraste else self.t("theme_d"),
@@ -73,7 +78,7 @@ class VistaConfiguracion:
             (Estilo.GRIS, "CC", self.t("subtitles"), self.t("subtitles_d"),
              lambda f, bg: self.interruptor_movil(f, self.v_subs, cambiar, bg)),
         ]
-        # 7.ª tarjeta: la cámara en vivo ya no está en el menú, así que se abre desde aquí
+        # Última tarjeta: la cámara en vivo ya no está en el menú, así que se abre desde aquí
         # (si la ventana se cerró se vuelve a abrir; si está abierta, se trae al frente)
         tarjetas.append(
             (p["CTA"], "▶", self.t("live_card"), self.t("live_card_d"),
@@ -190,6 +195,12 @@ class VistaConfiguracion:
         self.contraste = self.v_contraste.get()
         self.narrar = self.v_narrar.get()
         self.subtitulos = self.v_subs.get()
+        voz = self.v_voz.get()
+        if voz != self.voz:
+            self.voz = voz
+            self.narrador.cambiar_voz(voz)
+            # Muestra de la voz nueva (aunque el narrador esté apagado: el visitante la eligió)
+            self.app.after(60, lambda: self.hablar(self.t("test_voice_text"), True))
         self.aplicar_tema()
         if capas:
             # Debajo de la foto se rearma todo con el tema nuevo y luego la foto se desvanece
@@ -211,4 +222,5 @@ class VistaConfiguracion:
         self.v_contraste.set(False)
         self.v_narrar.set(False)
         self.v_subs.set(False)
+        self.v_voz.set(VOZ_INICIAL)
         self.cambiar_config()

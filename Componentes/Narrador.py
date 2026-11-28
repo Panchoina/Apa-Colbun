@@ -1,11 +1,13 @@
 # =====================================================================
 # Componentes/Narrador.py — voz de la aplicación (accesibilidad).
 #
-# Voz principal: Kokoro TTS (Kokoro-82M, voz neuronal de alta calidad) con caché en disco:
-#   * Español: voz femenina 'ef_dora'   ·   Inglés: voz femenina 'af_heart'
+# Voz principal: Kokoro TTS (Kokoro-82M, voz neuronal de alta calidad) con caché en disco.
+# Hay dos voces a elegir en Configuración (Config.VOCES_NARRADOR):
+#   * mujer:  español 'ef_dora'  ·  inglés 'af_heart'
+#   * hombre: español 'em_alex'  ·  inglés 'am_michael'
 #
 # Cómo decide qué hacer con cada frase:
-#   1. Si la frase ya está pre-generada en Style/Voz/<idioma>/<hash>.wav, suena AL INSTANTE
+#   1. Si la frase ya está pre-generada en Style/Voz/<voz>/<idioma>/<hash>.wav, suena AL INSTANTE
 #      (se lee del disco; no usa procesador). Los audios se crean con pregenerar_audios.py.
 #   2. Si no está, Kokoro la sintetiza en un hilo aparte, la va reproduciendo mientras la
 #      genera y la guarda en disco: la próxima vez ya es instantánea.
@@ -28,7 +30,7 @@ import wave
 warnings.filterwarnings("ignore", category=UserWarning)
 warnings.filterwarnings("ignore", category=FutureWarning)
 
-from Config import obtener_ruta_audio_voz
+from Config import VOCES_NARRADOR, VOZ_INICIAL, obtener_ruta_audio_voz
 
 import numpy as np
 
@@ -173,18 +175,20 @@ $s.Rate = %RATE%
 $cur = ''
 [Console]::Out.WriteLine('listo'); [Console]::Out.Flush()
 while (($l = [Console]::In.ReadLine()) -ne $null) {
-  $p = $l.Split('|', 2)
+  $p = $l.Split('|', 3)
   if ($p[0] -eq 'pause') { if ($s.State -eq 'Speaking') { $s.Pause() }; continue }
   if ($p[0] -eq 'resume') { if ($s.State -eq 'Paused') { $s.Resume() }; continue }
   if ($s.State -eq 'Paused') { $s.Resume() }
   $s.SpeakAsyncCancelAll()
   if ($p[0] -eq 'stop') { continue }
-  if ($p[0] -ne $cur) {
-    $cur = $p[0]
-    $v = $s.GetInstalledVoices() | Where-Object { $_.Enabled -and $_.VoiceInfo.Culture.TwoLetterISOLanguageName -eq $p[0] } | Select-Object -First 1
+  if (($p[0] + $p[1]) -ne $cur) {
+    $cur = $p[0] + $p[1]
+    $voces = $s.GetInstalledVoices() | Where-Object { $_.Enabled -and $_.VoiceInfo.Culture.TwoLetterISOLanguageName -eq $p[0] }
+    $v = $voces | Where-Object { $_.VoiceInfo.Gender -eq $p[1] } | Select-Object -First 1
+    if (-not $v) { $v = $voces | Select-Object -First 1 }
     if ($v) { $s.SelectVoice($v.VoiceInfo.Name) }
   }
-  $t = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($p[1]))
+  $t = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($p[2]))
   [void]$s.SpeakAsync($t)
 }
 """
@@ -209,6 +213,7 @@ class _VozSistema:
         self._hablando = False
         self._voces = []
         self._voz_actual = None
+        self.genero = "mujer"               # lo cambia Narrador.cambiar_voz
 
     # ----- Windows: PowerShell que queda abierto -----
     def _abrir_ps(self):
@@ -240,6 +245,33 @@ class _VozSistema:
                 self._ps = None
                 return False
 
+    def _revisar_voz_windows(self, idioma, genero):
+        """Una vez por idioma y género: si Windows no tiene una voz así instalada, lo dice en
+        la consola (Windows en español suele traer solo voces de mujer: Helena, Sabina)."""
+        if not hasattr(self, "_revisadas"):
+            self._revisadas = set()
+        if (idioma, genero) in self._revisadas:
+            return
+        self._revisadas.add((idioma, genero))
+
+        def revisar():
+            try:
+                salida = subprocess.run(
+                    ["powershell", "-NoProfile", "-NonInteractive", "-Command",
+                     "Add-Type -AssemblyName System.Speech; (New-Object System.Speech.Synthesis.SpeechSynthesizer)"
+                     ".GetInstalledVoices() | % { $_.VoiceInfo.Culture.TwoLetterISOLanguageName + '|' + "
+                     "$_.VoiceInfo.Gender + '|' + $_.VoiceInfo.Name }"],
+                    capture_output=True, text=True, timeout=20, creationflags=0x08000000).stdout
+                voces = [l.strip().split("|") for l in salida.splitlines() if l.count("|") == 2]
+                if not any(v[0] == idioma and v[1] == genero for v in voces):
+                    nombres = ", ".join(f"{v[2]} ({v[1]})" for v in voces if v[0] == idioma) or "ninguna"
+                    print(f"[AVISO] Windows no tiene una voz {'de hombre' if genero == 'Male' else 'de mujer'} "
+                          f"en '{idioma}' (tiene: {nombres}). Se usará otra voz del idioma.")
+            except Exception:
+                pass
+
+        threading.Thread(target=revisar, daemon=True).start()
+
     # ----- otros sistemas: pyttsx3 -----
     def _bucle(self):
         try:
@@ -257,7 +289,7 @@ class _VozSistema:
                 break
             texto, idioma = item
             try:
-                self._poner_voz(motor, idioma)
+                self._poner_voz(motor, idioma, self.genero)
                 self._hablando = True
                 motor.say(texto)
                 motor.runAndWait()
@@ -266,14 +298,19 @@ class _VozSistema:
             finally:
                 self._hablando = False
 
-    def _poner_voz(self, motor, idioma):
-        if idioma == self._voz_actual:
+    def _poner_voz(self, motor, idioma, genero="mujer"):
+        if (idioma, genero) == self._voz_actual:
             return
-        self._voz_actual = idioma
-        for voz in self._voces:
-            if any(k in f"{voz.id} {voz.name}".lower() for k in PALABRAS_VOZ.get(idioma, ())):
+        self._voz_actual = (idioma, genero)
+        del_idioma = [v for v in self._voces
+                      if any(k in f"{v.id} {v.name}".lower() for k in PALABRAS_VOZ.get(idioma, ()))]
+        buscado = "male" if genero == "hombre" else "female"
+        for voz in del_idioma:                      # primero una del idioma y del género pedido
+            if str(getattr(voz, "gender", "") or "").lower() == buscado:
                 motor.setProperty("voice", voz.id)
                 return
+        if del_idioma:
+            motor.setProperty("voice", del_idioma[0].id)
 
     # ----- API -----
     def decir(self, texto, idioma):
@@ -281,7 +318,9 @@ class _VozSistema:
             return False
         if sys.platform == "win32":
             b64 = base64.b64encode(texto.encode("utf-8")).decode("ascii")
-            return self._enviar_ps(f"{idioma}|{b64}")
+            genero = "Male" if self.genero == "hombre" else "Female"
+            self._revisar_voz_windows(idioma, genero)
+            return self._enviar_ps(f"{idioma}|{genero}|{b64}")
         if self._hilo is None:
             self._hilo = threading.Thread(target=self._bucle, daemon=True)
             self._hilo.start()
@@ -336,10 +375,10 @@ class _VozSistema:
 # ---------------------------------------------------------------------
 class Narrador:
     REPO_ID = "hexgrad/Kokoro-82M"
-    VOCES = {"es": "ef_dora", "en": "af_heart"}
     CODIGO_KOKORO = {"es": "e", "en": "a"}
 
-    def __init__(self, velocidad=1.0):
+    def __init__(self, velocidad=1.0, voz=VOZ_INICIAL):
+        self.voz = voz if voz in VOCES_NARRADOR else VOZ_INICIAL   # "mujer" u "hombre"
         # Acepta un factor (0.5 a 2.0) o palabras por minuto (165 = normal)
         if isinstance(velocidad, (int, float)) and velocidad > 10:
             self.velocidad = max(0.7, min(1.5, 1.0 + (velocidad - 165) / 250.0))
@@ -351,6 +390,7 @@ class Narrador:
             self.velocidad, ppm = 1.0, 165
 
         self._sistema = _VozSistema(ppm)
+        self._sistema.genero = self.voz
         self._player = _ReproductorAudio() if AUDIO_DISPONIBLE else None
         if self._player is not None and not self._player.listo:
             self._player = None
@@ -361,6 +401,7 @@ class Narrador:
         self._cola = queue.Queue()          # frases que Kokoro debe sintetizar
         self._pipelines = None              # Kokoro se carga recién la primera vez que hace falta
         self._kokoro_fallo = not KOKORO_DISPONIBLE
+        self._voces_fallidas = set()         # (voz, idioma) que Kokoro no pudo cargar
         self._hilo = None
         if self._player is not None and KOKORO_DISPONIBLE:
             self._hilo = threading.Thread(target=self._bucle_trabajo, daemon=True)
@@ -380,9 +421,20 @@ class Narrador:
             print("[INFO] Cargando Kokoro TTS para generar una frase nueva…")
             es = KPipeline(lang_code=self.CODIGO_KOKORO["es"], repo_id=self.REPO_ID)
             en = KPipeline(lang_code=self.CODIGO_KOKORO["en"], repo_id=self.REPO_ID, model=es.model)
-            es.load_voice(self.VOCES["es"])
-            en.load_voice(self.VOCES["en"])
             self._pipelines = {"es": es, "en": en}
+            # Cada voz (mujer/hombre, español/inglés) se carga POR SEPARADO: si una no se
+            # puede descargar (la primera vez Kokoro la baja de Internet), las demás siguen
+            # funcionando y solo esa usa el respaldo.
+            for voz, voces in VOCES_NARRADOR.items():
+                for idioma, nombre in voces.items():
+                    try:
+                        self._pipelines[idioma].load_voice(nombre)
+                        print(f"[OK] Voz de Kokoro lista: {voz} / {idioma} ({nombre})")
+                    except Exception as error:
+                        self._voces_fallidas.add((voz, idioma))
+                        print(f"[AVISO] No se pudo cargar la voz '{nombre}' ({voz} / {idioma}): {error}\n"
+                              f"        Se necesita Internet UNA vez para descargarla (o correr "
+                              f"pregenerar_audios.py --voz {voz} en un PC con Internet).")
             print("[OK] Kokoro TTS listo.")
             return True
         except Exception as error:
@@ -400,23 +452,25 @@ class Narrador:
             item = self._cola.get()
             if item is None:
                 break
-            gen_id, texto, idioma, ruta, reproducir = item
+            gen_id, texto, idioma, ruta, reproducir, voz = item
             if reproducir and not self._sigue_vigente(gen_id):
                 continue                    # el visitante ya pasó a otra cosa
-            if not self._asegurar_modelos():
+            if not self._asegurar_modelos() or (voz, idioma) in self._voces_fallidas:
                 if reproducir and self._sigue_vigente(gen_id):
+                    print(f"[VOZ/{idioma}/{voz}] (voz de Windows: Kokoro no tiene esta voz) {texto[:60]}")
                     self._sistema.decir(texto, idioma)
                 continue
             try:
-                self._sintetizar(gen_id, texto, idioma, ruta, reproducir)
+                self._sintetizar(gen_id, texto, idioma, ruta, reproducir, voz)
             except Exception as error:
                 print(f"[AVISO] Kokoro no pudo generar la frase ({error})")
                 if reproducir and self._sigue_vigente(gen_id):
                     self._sistema.decir(texto, idioma)
 
-    def _sintetizar(self, gen_id, texto, idioma, ruta, reproducir):
+    def _sintetizar(self, gen_id, texto, idioma, ruta, reproducir, voz):
         trozos = []
-        for res in self._pipelines[idioma](texto, voice=self.VOCES[idioma], speed=self.velocidad):
+        nombre_voz = VOCES_NARRADOR[voz][idioma]
+        for res in self._pipelines[idioma](texto, voice=nombre_voz, speed=self.velocidad):
             if reproducir and not self._sigue_vigente(gen_id):
                 return                      # interrumpido: no se guarda un audio incompleto
             if res.output is None or res.output.audio is None:
@@ -436,6 +490,14 @@ class Narrador:
     def _normalizar_idioma(idioma):
         return "en" if str(idioma or "").lower().strip().startswith("en") else "es"
 
+    def cambiar_voz(self, voz):
+        """Elige la voz del narrador: "mujer" u "hombre" (la frase en curso se corta)."""
+        if voz not in VOCES_NARRADOR or voz == self.voz:
+            return
+        self.callar()
+        self.voz = voz
+        self._sistema.genero = voz
+
     def decir(self, texto, interrumpir=True, idioma="es"):
         """Habla `texto`. Devuelve False si no hay ninguna voz disponible."""
         if not self.disponible or not texto:
@@ -449,7 +511,8 @@ class Narrador:
         with self._lock:
             gen_id = self._gen_id
 
-        ruta = obtener_ruta_audio_voz(limpio, idioma)
+        voz = self.voz
+        ruta = obtener_ruta_audio_voz(limpio, idioma, voz)
         # 1) Ya generada en disco: suena al instante
         if self._player is not None and ruta and os.path.isfile(ruta):
             audio = _leer_wav(ruta)
@@ -460,25 +523,28 @@ class Narrador:
                 return True
         # 2) Frase nueva: Kokoro la genera, la reproduce y la guarda
         if self._kokoro_usable:
-            print(f"[VOZ/{idioma}] (generando) {limpio[:70]}")
-            self._cola.put((gen_id, limpio, idioma, ruta, True))
+            print(f"[VOZ/{idioma}/{voz}] (Kokoro generando) {limpio[:70]}")
+            self._cola.put((gen_id, limpio, idioma, ruta, True, voz))
             return True
         # 3) Sin Kokoro: voz de Windows
-        print(f"[VOZ/{idioma}] (voz del sistema) {limpio[:70]}")
+        print(f"[VOZ/{idioma}/{voz}] (voz de Windows: Kokoro no está disponible) {limpio[:70]}")
         return self._sistema.decir(limpio, idioma)
 
     def pregenerar(self, texto, idioma="es"):
         """Genera y guarda en disco el audio de `texto` SIN reproducirlo (lo usa el panel
-        del personal al editar un ave). No hace nada si ya existe o si no hay Kokoro."""
+        del personal al editar un ave), con las dos voces. No hace nada si ya existe o si
+        no hay Kokoro."""
         if not self._kokoro_usable or not texto:
             return False
         idioma = self._normalizar_idioma(idioma)
         limpio = limpiar_texto(texto)
-        ruta = obtener_ruta_audio_voz(limpio, idioma)
-        if not ruta or os.path.isfile(ruta):
-            return False
-        self._cola.put((None, limpio, idioma, ruta, False))
-        return True
+        agregado = False
+        for voz in VOCES_NARRADOR:
+            ruta = obtener_ruta_audio_voz(limpio, idioma, voz)
+            if ruta and not os.path.isfile(ruta):
+                self._cola.put((None, limpio, idioma, ruta, False, voz))
+                agregado = True
+        return agregado
 
     def pausar(self):
         """Pausa la lectura en curso (se retoma con reanudar)."""
