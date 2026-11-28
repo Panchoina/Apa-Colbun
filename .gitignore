@@ -1,9 +1,3 @@
-# Python
-__pycache__/
-*.pyc
 
-# Audios del narrador (se generan con pregenerar_audios.py)
-Style/Voz/**/*.wav
-Style/Voz/**/*.tmp
-# Fotos que guarda el sistema al detectar aves
-Capturas/
+# Entorno virtual
+.venv/

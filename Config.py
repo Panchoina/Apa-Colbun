@@ -27,6 +27,7 @@ VOCES_NARRADOR = {
 VOZ_INICIAL = "mujer"
 CARPETA_FUENTES = os.path.join(BASE_DIR, "Style", "Fonts")      # Montserrat .ttf (opcional)
 RUTA_LOGO = os.path.join(BASE_DIR, "Style", "Brand", "logo_colbun.png")
+RUTA_ICONO_LOGO = os.path.join(BASE_DIR, "Style", "Brand", "LogoColbunICON.png")   # solo la espiral
 # Foto de fondo de la portada del inicio (paisaje del humedal). Si no existe, se usa
 # la foto de un ave.
 RUTA_PORTADA = os.path.join(BASE_DIR, "Style", "Brand", "portada_humedal.jpg")

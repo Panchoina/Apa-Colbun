@@ -7,20 +7,19 @@
 #
 # Contiene: abrir/cerrar la ventana, pintar el video (limpio, sin recuadros), la
 # tarjeta no invasiva de "nuevo avistamiento", el desvanecimiento de los avisos
-# (se ven 10 s y se esfuman) y el logo de Colbún arriba a la derecha, que es también el
+# (se ven 10 s y se esfuman) y la espiral de Colbún arriba a la derecha, que es también el
 # botón "oculto" de pantalla completa (al tocarlo entra o sale de pantalla completa).
 # Es una parte de la clase PanelAves (Interfaz.py): sus métodos usan `self`
 # para acceder a la aplicación, los colores (self.p), los textos (self.t) y el resto.
 # =====================================================================
 import os
-import time
 import tkinter as tk
 
-from PIL import Image, ImageDraw, ImageOps, ImageTk
+from PIL import Image, ImageDraw, ImageFilter, ImageOps, ImageTk
 
 import Estilo
 from Componentes import Efectos
-from Config import ALTO_CAMARA, ANCHO_CAMARA, RUTA_LOGO
+from Config import ALTO_CAMARA, ANCHO_CAMARA, RUTA_ICONO_LOGO
 
 try:
     import cv2
@@ -64,9 +63,8 @@ AVISO_VISIBLE_MS = 10000                    # la píldora y la tarjeta se ven 10
 DESVANECER_MS = 1200                        # ...y luego se desvanecen en este tiempo
 PASOS_DESVANECER = 15                       # cuadros del desvanecimiento (~80 ms cada uno)
 TARJETA_VISIBLE_MS = AVISO_VISIBLE_MS       # cuánto dura la tarjeta de "nuevo avistamiento"
-ALTO_LOGO_FS = 34                           # alto del logo de Colbún sobre el video (px)
-PAD_LOGO_FS = (14, 9)                       # margen de la placa oscura alrededor del logo
-REVISION_LOGO_MS = 1000                     # cada cuánto se ajusta la placa al color del video
+ALTO_LOGO_FS = 40                           # alto de la espiral de Colbún sobre el video (px)
+MARGEN_LOGO_FS = 16                         # distancia de la espiral a los bordes del video (px)
 
 
 class VistaEnVivo:
@@ -141,7 +139,7 @@ class VistaEnVivo:
         for hijo in v.winfo_children():
             hijo.destroy()
         v.title(f"{self.t('nav_live')} · {self.t('app_title')}")
-        v.configure(bg=p["BG"])
+        v.configure(bg=p["VIDEO"])
 
         # Franja con los colores de la marca, igual que en la ventana principal
         franja = tk.Canvas(v, height=5, highlightthickness=0, bd=0, bg=p["SURFACE"])
@@ -150,7 +148,7 @@ class VistaEnVivo:
 
         # ---------- Recuadro del video ----------
         marco = tk.Frame(v, bg=p["VIDEO"])
-        marco.pack(fill="both", expand=True, padx=12, pady=12)
+        marco.pack(fill="both", expand=True)          # sin márgenes: el video llega a los bordes
         self.lbl_video = tk.Label(marco, bg=p["VIDEO"], fg="#C5CDD8", font=self.f(14),
                                   text=self.t("live_connecting"))
         self.lbl_video.pack(fill="both", expand=True)
@@ -187,15 +185,13 @@ class VistaEnVivo:
         for w in (t, self.cam_foto, textos, *textos.winfo_children()):
             w.bind("<Button-1>", lambda e: self._ocultar_tarjeta())
 
-        # ---------- Logo de Colbún = botón "oculto" de pantalla completa ----------
-        # Para el visitante es solo el logo de la marca; al tocarlo, la ventana entra o
+        # ---------- Espiral de Colbún = botón "oculto" de pantalla completa ----------
+        # Para el visitante es solo el ícono de la marca; al tocarlo, la ventana entra o
         # sale de pantalla completa (también con F11 / Esc).
-        self.boton_fs = tk.Label(marco, bd=0, highlightthickness=0, bg=p["VIDEO"])
-        self.boton_fs.bind("<Button-1>", lambda e: self.alternar_pantalla_completa())
-        self._clave_boton_fs = None
-        self._t_logo_fs = 0.0
-        self._dibujar_boton_fs(forzar=True)
-        self.boton_fs.place(relx=1.0, x=-16, y=16, anchor="ne")
+        # La espiral se dibuja DENTRO de cada cuadro del video (no es un widget aparte):
+        # así no queda ningún recuadro de fondo alrededor. El clic se detecta sobre el video.
+        self._caja_logo_fs = None                    # (x0, y0, x1, y1) del ícono dentro del recuadro
+        self.lbl_video.bind("<Button-1>", self._clic_video)
 
     def _dibujar_franja(self, c, ancho):
         p = self.p
@@ -225,11 +221,7 @@ class VistaEnVivo:
             elif rgb is not None and n != self._n_video:      # solo si llegó un cuadro nuevo
                 self._n_video = n
                 self._rgb_video = rgb
-                ahora = time.monotonic()
-                if ahora - self._t_logo_fs > REVISION_LOGO_MS / 1000:   # placa del logo al color del video
-                    self._t_logo_fs = ahora
-                    self._dibujar_boton_fs()
-                img = Image.fromarray(rgb)
+                img = self._poner_logo_fs(Image.fromarray(rgb))
                 foto = self._foto_video
                 if foto is not None and (foto.width(), foto.height()) == img.size:
                     foto.paste(img)                          # reutiliza la misma imagen de Tk
@@ -449,70 +441,69 @@ class VistaEnVivo:
     # Botón oculto de pantalla completa
     # =================================================================
     def _cargar_logo_fs(self):
-        """Logo de Colbún para el video, como el del menú: espiral a color con el texto en
-        blanco (alto contraste: todo blanco). Se carga una vez por versión."""
+        """Espiral de Colbún (Style/Brand/LogoColbunICON.png) a color; en alto contraste,
+        toda blanca. Se carga una vez por versión."""
         version = "una_tinta" if self.contraste else "color"
         if not hasattr(self, "_logos_fs"):
             self._logos_fs = {}
         if version not in self._logos_fs:
             logo = None
-            if os.path.isfile(RUTA_LOGO):
+            if os.path.isfile(RUTA_ICONO_LOGO):
                 try:
-                    alto = max(28, int(ALTO_LOGO_FS * self.escala))
-                    logo = (Efectos.logo_una_tinta(RUTA_LOGO, alto) if version == "una_tinta"
-                            else Efectos.logo_para_fondo_oscuro(RUTA_LOGO, alto))
+                    alto = max(30, int(ALTO_LOGO_FS * self.escala))
+                    if version == "una_tinta":
+                        logo = Efectos.logo_una_tinta(RUTA_ICONO_LOGO, alto)
+                    else:
+                        logo = Image.open(RUTA_ICONO_LOGO).convert("RGBA")
+                        logo = logo.resize((round(logo.width * alto / logo.height), alto), Image.LANCZOS)
                 except Exception as error:
-                    print(f"[AVISO] No se pudo cargar el logo de la cámara: {error}")
+                    print(f"[AVISO] No se pudo cargar el ícono de Colbún: {error}")
+            else:
+                print(f"[AVISO] Falta el ícono de Colbún: {RUTA_ICONO_LOGO}")
             self._logos_fs[version] = logo
         return self._logos_fs[version]
 
-    def _dibujar_boton_fs(self, forzar=False):
-        """Logo sobre una placa oscura semitransparente de esquinas redondas. Como Tkinter no
-        tiene transparencia, la placa se "mezcla" con el color promedio del video que tiene
-        detrás (se recalcula cada ~1 s y solo se redibuja si ese color cambió)."""
-        logo = self._cargar_logo_fs()
-        if logo is None:
-            return
-        ancho, alto = logo.width + 2 * PAD_LOGO_FS[0], logo.height + 2 * PAD_LOGO_FS[1]
-        fondo = self._color_detras_esquina(ancho, alto)
-        clave = (fondo, ancho, alto, self.contraste)
-        if not forzar and clave == getattr(self, "_clave_boton_fs", None):
-            return
-        self._clave_boton_fs = clave
-        placa = Image.new("RGBA", (ancho * 4, alto * 4), (0, 0, 0, 0))
-        ImageDraw.Draw(placa).rounded_rectangle((0, 0, ancho * 4 - 1, alto * 4 - 1), radius=alto * 4 // 3,
-                                                fill=(6, 22, 34, 175))
-        placa = placa.resize((ancho, alto), Image.LANCZOS)
-        imagen = Image.new("RGB", (ancho, alto), Estilo.hex_a_rgb(fondo))
-        imagen.paste(placa, (0, 0), placa)
-        imagen.paste(logo, PAD_LOGO_FS, logo)
-        foto = ImageTk.PhotoImage(imagen)
+    def _logo_fs_listo(self):
+        """Espiral con una sombra suave ya incluida (RGBA), lista para pegar sobre el video."""
+        version = "una_tinta" if self.contraste else "color"
+        if not hasattr(self, "_logos_fs_listos"):
+            self._logos_fs_listos = {}
+        if version not in self._logos_fs_listos:
+            logo = self._cargar_logo_fs()
+            listo = None
+            if logo is not None:
+                # La sombra ayuda a que se lea sobre cielo claro; al ser RGBA se mezcla
+                # con los píxeles reales del video (sin recuadro de fondo)
+                listo = Image.new("RGBA", (logo.width + 3, logo.height + 3), (0, 0, 0, 0))
+                sombra = Image.new("RGBA", logo.size, (0, 0, 0, 0))
+                sombra.putalpha(logo.getchannel("A").point(lambda a: a * 90 // 255))
+                listo.alpha_composite(sombra.filter(ImageFilter.GaussianBlur(2)), (1, 1))
+                listo.alpha_composite(logo)
+            self._logos_fs_listos[version] = listo
+        return self._logos_fs_listos[version]
+
+    def _poner_logo_fs(self, img):
+        """Pega la espiral en la esquina superior derecha del cuadro y recuerda dónde quedó
+        (en coordenadas del recuadro del video) para detectar el clic."""
+        logo = self._logo_fs_listo()
+        if logo is None or img.width < logo.width + 2 * MARGEN_LOGO_FS:
+            self._caja_logo_fs = None
+            return img
+        x, y = img.width - logo.width - MARGEN_LOGO_FS, MARGEN_LOGO_FS
+        img.paste(logo, (x, y), logo)
         try:
-            self.boton_fs.configure(image=foto, bg=fondo)
-            self.boton_fs.image = foto
+            dx = (self.lbl_video.winfo_width() - img.width) // 2     # el cuadro va centrado
+            dy = (self.lbl_video.winfo_height() - img.height) // 2
+            self._caja_logo_fs = (dx + x, dy + y, dx + x + logo.width, dy + y + logo.height)
         except tk.TclError:
             pass
+        return img
 
-    def _color_detras_esquina(self, ancho, alto):
-        """Color promedio del video en la esquina superior derecha (donde va el logo)."""
-        fondo = self.p["VIDEO"]
-        rgb = self._rgb_video
-        if rgb is None:
-            return fondo
-        try:
-            ih, iw = rgb.shape[:2]
-            dx = (self.lbl_video.winfo_width() - iw) // 2       # el cuadro va centrado en el recuadro
-            dy = (self.lbl_video.winfo_height() - ih) // 2
-            x1 = self.lbl_video.winfo_width() - 16 - dx
-            x0, y0 = x1 - ancho, 16 - dy
-            x0, y0, x1, y1 = max(0, x0), max(0, y0), min(iw, x1), min(ih, y0 + alto)
-            if x1 <= x0 or y1 <= y0:
-                return fondo
-            zona = rgb[y0:y1:3, x0:x1:3].reshape(-1, 3).mean(axis=0)
-            # Se redondea a múltiplos de 8: así pequeños cambios del video no obligan a redibujar
-            return "#%02X%02X%02X" % tuple(min(255, int(c) // 8 * 8) for c in zona)
-        except Exception:
-            return fondo
+    def _clic_video(self, e):
+        """Tocar la espiral (con un margen extra, para el dedo) alterna la pantalla completa."""
+        caja = self._caja_logo_fs
+        if caja and caja[0] - 10 <= e.x <= caja[2] + 10 and caja[1] - 10 <= e.y <= caja[3] + 10:
+            self.alternar_pantalla_completa()
 
     def _en_pantalla_completa(self):
         try:
