@@ -5,7 +5,9 @@ El motor arranca junto con Detector.py y trabaja todo el día:
   * Si la cámara IP está conectada, analiza su video.
   * Si no lo está (o se cae), cambia solo al video de respaldo, y vuelve a la
     cámara apenas se reconecta.
-  * Cada vez que confirma un ave, guarda la foto, registra el avistamiento en
+  * El video de respaldo solo se muestra: no se analiza ni genera avistamientos, porque
+    sus aves son grabadas y no deben aparecer en el historial como si fueran reales.
+  * Cada vez que confirma un ave en la cámara, guarda la foto, registra el avistamiento en
     PostgreSQL y deja un evento en `motor.eventos` (Detector.py lo muestra en consola).
 
 Trabaja con dos hilos:
@@ -280,15 +282,28 @@ class MotorDeteccion:
     # ---------- hilo de YOLO ----------
     def _bucle_deteccion(self, stop):
         visto = 0
+        en_respaldo = False
         while not stop.is_set():
             with self._lock:
                 if self._n_frame == visto:
                     self._nuevo.wait(0.5)
-                frame, n = self._frame, self._n_frame
+                frame, n, estado = self._frame, self._n_frame, self._estado
             if frame is None or n == visto:
                 continue
             visto = n
             inicio = time.monotonic()
+            # Solo la cámara genera avistamientos. Con el video de respaldo se borran los votos
+            # pendientes, y al volver la cámara la votación parte de cero.
+            if estado != "connected":
+                if not en_respaldo:
+                    en_respaldo = True
+                    print("[INFO] Video de respaldo en pantalla: no se registran avistamientos")
+                self._nueva_votacion(inicio)
+                stop.wait(self.pausa_deteccion)
+                continue
+            if en_respaldo:
+                en_respaldo = False
+                print("[INFO] Cámara en pantalla: se vuelven a registrar avistamientos")
             # Durante la pausa entre avistamientos no se corre YOLO: ahorra procesador
             if inicio >= self.fin_espera:
                 try:

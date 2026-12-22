@@ -5,7 +5,7 @@
 #   DB_PASSWORD   obligatoria
 #   DB_HOST       opcional (por defecto localhost; en otro PC, la IP del servidor)
 #   DB_PORT       opcional (por defecto 5432)
-#   DB_NAME       opcional (por defecto Apa)
+#   DB_NAME       opcional (por defecto APA)
 #   DB_USER       opcional (por defecto postgres)
 #
 # En Windows se guardan una vez con:   setx DB_PASSWORD "la_contraseña"
@@ -29,7 +29,7 @@ def obtener_conexion():
     return psycopg.connect(
         host=os.getenv("DB_HOST", "localhost"),
         port=os.getenv("DB_PORT", "5432"),
-        dbname=os.getenv("DB_NAME", "Apa"),
+        dbname=os.getenv("DB_NAME", "APA"),
         user=os.getenv("DB_USER", "postgres"),
         password=os.environ["DB_PASSWORD"],
         connect_timeout=5                           # segundos antes de rendirse si no responde

@@ -3,9 +3,10 @@
 #
 # Ejecutar con:   python Detector.py
 #
-# Lee la cámara IP (o el video de respaldo), corre YOLO, hace la votación y, por
-# cada ave confirmada, guarda la foto y registra el avistamiento en PostgreSQL
-# (la foto también va dentro de la base, en historial.foto).
+# Lee la cámara IP, corre YOLO, hace la votación y, por cada ave confirmada, guarda
+# la foto y registra el avistamiento en PostgreSQL (la foto también va dentro de la
+# base, en historial.foto). Sin cámara muestra el video de respaldo, que no se
+# analiza ni guarda avistamientos.
 #
 # Es el programa del PC SERVIDOR. La interfaz (carpeta cliente/, en otro PC) no
 # detecta nada: lee los avistamientos desde la base y muestra lo que llega.

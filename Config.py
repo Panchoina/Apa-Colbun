@@ -20,7 +20,8 @@ MODELO = next((r for r in (os.path.join(BASE_DIR, "best.engine"), os.path.join(B
                if os.path.isfile(r)), os.path.join(BASE_DIR, "best.pt"))
 # URL de la cámara IP. Si no responde, el sistema cambia solo al video de respaldo.
 URL_CAMARA = "http://192.168.1.82:8080/video"
-# Video que se analiza cuando la cámara IP no está conectada (no se sube a GitHub).
+# Video que se muestra cuando la cámara IP no está conectada (no se sube a GitHub).
+# Solo se muestra: no se analiza ni guarda avistamientos, porque sus aves no son reales.
 # Conviene que sea 1080p: un 4K obliga a la Jetson a decodificar 4 veces más píxeles por
 # cuadro (en el procesador) sin que se note en la pantalla del cliente. Para convertirlo:
 #   ffmpeg -i Aves4K.mp4 -vf scale=1920:-2 -c:v libx264 -crf 20 -an Aves1080.mp4

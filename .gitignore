@@ -11,3 +11,28 @@ Capturas/
 
 # Notas locales de Claude
 CLAUDE.md
+
+# Entorno virtual
+.venv/
+venv/
+
+# Otros formatos de video
+*.mkv
+*.avi
+*.mov
+
+# Modelo convertido en la Jetson (se crea a partir de best.pt, que sí se sube)
+best.engine
+best.onnx
+
+# Ajustes del panel (se crea solo a partir de Config.py)
+config_deteccion.json
+
+# Contraseñas y variables de entorno
+.env
+*.env
+
+# Empaquetado (el .zip se sube a Releases, no al repositorio)
+build/
+dist/
+*.zip
