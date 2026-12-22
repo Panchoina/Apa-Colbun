@@ -46,7 +46,7 @@ REVISION_AVISTAMIENTOS_S = 3
 URL_CAMARA = Ajustes.url_video()
 # Si el servidor no responde, se muestra este video local (solo para mirar: aquí no se
 # detecta nada). Si el archivo no está, se muestra un aviso de error.
-_VIDEO_LOCAL = os.path.join(BASE_DIR, "Ave.mkv")
+_VIDEO_LOCAL = os.path.join(BASE_DIR, "Aves4K.mp4")
 VIDEO_RESPALDO = _VIDEO_LOCAL if os.path.isfile(_VIDEO_LOCAL) else ""
 # Solo para mostrarlos en el panel de administrador. Los valores que usa la detección
 # están en servidor/Config.py.
