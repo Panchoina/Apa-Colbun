@@ -1,3 +1,33 @@
 
 # Entorno virtual
 .venv/
+venv/
+
+# Archivos generados por Python
+__pycache__/
+*.pyc
+
+# Videos: GitHub no acepta archivos de más de 100 MB
+*.mp4
+*.mkv
+*.avi
+*.mov
+
+# Copias de las fotos de avistamientos (se generan solas)
+Capturas/
+
+# Ajustes propios de cada PC (los crea la app; sin ellos usa los valores iniciales)
+servidor.json
+pantallas.json
+
+# Contraseñas y variables de entorno
+.env
+*.env
+
+# Empaquetado (el .zip se sube a Releases, no al repositorio)
+build/
+dist/
+*.zip
+
+# Notas locales de Claude
+CLAUDE.md

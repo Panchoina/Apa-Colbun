@@ -19,7 +19,7 @@ import tkinter as tk
 from PIL import ImageTk
 
 import Estilo
-from Config import INACTIVIDAD_REINICIO_S
+from Config import INACTIVIDAD_PANEL_S, INACTIVIDAD_REINICIO_S, MODO_KIOSCO
 from Componentes import Efectos
 from Negocio.Aves import AVES, ESTADO_ACTIVA
 
@@ -68,6 +68,17 @@ class Pasaporte:
             print("[INFO] Sin actividad: se reinicia para el próximo visitante")
             self.registrar_actividad()
             self.reiniciar_pasaporte()
+        # En modo kiosco la cámara que abrió un visitante no queda abierta para el siguiente
+        if (MODO_KIOSCO and inactivo > INACTIVIDAD_REINICIO_S and self.camara_abierta()
+                and not (self.pantalla_camara and self.ajustes_pantallas["camara_siempre"])):
+            self.cerrar_camara()
+        # En modo kiosco el panel (o su pantalla de acceso) no queda abierto si el personal se va:
+        # desde ahí se puede cerrar la app
+        if MODO_KIOSCO and self.vista.startswith("admin"):
+            if inactivo > (INACTIVIDAD_PANEL_S if self.admin else INACTIVIDAD_REINICIO_S):
+                print("[INFO] Sin actividad: se cierra el panel del personal")
+                self._form_cambiado = None              # sin preguntar: no hay nadie que responda
+                self.ir("inicio")
         self.app.after(REVISION_INACTIVIDAD_MS, self._vigilar_inactividad)
 
     # =================================================================

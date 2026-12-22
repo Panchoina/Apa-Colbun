@@ -1,0 +1,6 @@
+Windows Registry Editor Version 5.00
+
+; Desactiva los gestos desde los bordes de la pantalla tactil. SOLO en el equipo tactil.
+; Reiniciar el equipo despues. Se revierte con Gestos_Restaurar.reg. Ver KIOSCO.md.
+[HKEY_LOCAL_MACHINE\SOFTWARE\Policies\Microsoft\Windows\EdgeUI]
+"AllowEdgeSwipe"=dword:00000000

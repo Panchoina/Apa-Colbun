@@ -1,0 +1,5 @@
+Windows Registry Editor Version 5.00
+
+; Vuelve a permitir los gestos de borde (deshace Gestos_Bloquear.reg). Reiniciar despues.
+[HKEY_LOCAL_MACHINE\SOFTWARE\Policies\Microsoft\Windows\EdgeUI]
+"AllowEdgeSwipe"=-

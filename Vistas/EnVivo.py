@@ -19,7 +19,7 @@ from PIL import Image, ImageDraw, ImageFilter, ImageOps, ImageTk
 
 import Estilo
 from Componentes import Efectos
-from Config import ALTO_CAMARA, ANCHO_CAMARA, RUTA_ICONO_LOGO
+from Config import ALTO_CAMARA, ANCHO_CAMARA, MODO_KIOSCO, RUTA_ICONO_LOGO
 
 try:
     import cv2
@@ -79,8 +79,17 @@ class VistaEnVivo:
         except tk.TclError:
             return False
 
-    def abrir_camara(self):
-        """Abre la ventana de la cámara (o la trae al frente si ya está abierta)."""
+    def abrir_camara(self, automatica=False):
+        """Abre la ventana de la cámara (o la trae al frente si ya está abierta).
+        En modo kiosco con dos pantallas va en la segunda, y como esa no es táctil el mismo
+        botón la cierra. `automatica`: la abre la app, no el visitante (sin avisos)."""
+        otra = self.pantalla_camara                 # None: una sola pantalla o sin modo kiosco
+        if self.camara_abierta() and otra:
+            if self.ajustes_pantallas["camara_siempre"]:
+                self.toast_msg("📹  " + self.t("live_other_screen"))
+            else:
+                self.cerrar_camara()
+            return
         if self.camara_abierta():
             v = self._ventana_cam
             v.deiconify()                           # por si estaba minimizada
@@ -98,6 +107,16 @@ class VistaEnVivo:
         # F11 pantalla completa; Esc sale de pantalla completa
         v.bind("<F11>", lambda e: self.alternar_pantalla_completa())
         v.bind("<Escape>", lambda e: self.alternar_pantalla_completa(False))
+        if MODO_KIOSCO:
+            # Sin barra de título: ocupa toda la pantalla y se cierra con su botón "Volver"
+            self.kiosco_ventana(v, otra or self._pantalla_app)
+            if otra:
+                self.app.focus_force()              # se sigue usando la app en la pantalla táctil
+                if not automatica:
+                    siempre = self.ajustes_pantallas["camara_siempre"]
+                    self.toast_msg("📹  " + self.t("live_other_screen" if siempre else "live_other_close"), 5000)
+            else:
+                v.focus_force()
 
         self._armar_camara()
         self.motor.visible = True                   # el motor analiza más rápido mientras se mira
@@ -111,6 +130,9 @@ class VistaEnVivo:
         self.motor.visible = False
         if self.camara_abierta():
             self._ventana_cam.destroy()
+            if MODO_KIOSCO:
+                self.app.lift()
+                self.app.focus_force()
         self._ventana_cam = None
         self.tarjeta_cam = None
 
@@ -192,6 +214,12 @@ class VistaEnVivo:
         # así no queda ningún recuadro de fondo alrededor. El clic se detecta sobre el video.
         self._caja_logo_fs = None                    # (x0, y0, x1, y1) del ícono dentro del recuadro
         self.lbl_video.bind("<Button-1>", self._clic_video)
+
+        # En modo kiosco la ventana no tiene barra de título: este botón la cierra
+        # (con dos pantallas se cierra desde la app)
+        if MODO_KIOSCO and not self.pantalla_camara:
+            self.boton(marco, self.t("back"), self.cerrar_camara, "primario", tam=13
+                       ).place(x=16, rely=1.0, y=-16, anchor="sw")
 
     def _dibujar_franja(self, c, ancho):
         p = self.p
@@ -514,8 +542,8 @@ class VistaEnVivo:
     def alternar_pantalla_completa(self, valor=None):
         """Pone la ventana de la cámara en pantalla completa (o la saca). Sin `valor`, alterna.
         Se llama al tocar el logo de Colbún, con F11 y con Esc."""
-        if not self.camara_abierta():
-            return
+        if MODO_KIOSCO or not self.camara_abierta():
+            return                                  # en modo kiosco siempre es pantalla completa
         if valor is None:
             valor = not self._en_pantalla_completa()
         self._ventana_cam.attributes("-fullscreen", valor)

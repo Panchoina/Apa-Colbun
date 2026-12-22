@@ -2,6 +2,7 @@
 # Interfaz.py — Centro de Avistamiento de Aves, Parque Angostura.
 #
 # Punto de entrada de la aplicación:   python Interfaz.py
+#                 en el equipo táctil:   python Interfaz.py --kiosco   (ver KIOSCO.md)
 #
 # Es el programa del PC CLIENTE (la pantalla del visitante). Aquí NO se detecta nada:
 # YOLO y best.pt están en el PC servidor (carpeta servidor/, Detector.py). Los
@@ -13,12 +14,12 @@
 # a PanelAves como una "parte" de la clase (herencia múltiple / mixins).
 #
 # Estructura del proyecto:
-#   Config.py              rutas y valores ajustables (cámara, carrusel, admin…)
+#   Config.py              rutas y valores ajustables (cámara, carrusel…)
 #   Estilo.py              colores, fuentes y temas según el Manual de Marca Colbún
 #   Idiomas/               textos de la interfaz en español e inglés
 #   Vistas/                cada pantalla (inicio, ficha, trivia, cámara, configuración, admin)
 #   Componentes/           piezas reutilizables (scroll, carrusel, reproductor, video en vivo, voz)
-#   Negocio/               datos: base de datos, catálogo de aves, historial, traducción
+#   Negocio/               datos: base de datos, usuarios, catálogo de aves, historial, traducción
 # =====================================================================
 import queue
 import threading
@@ -32,8 +33,9 @@ from PIL import Image
 import Estilo
 import Idiomas
 from Config import (VOZ_INICIAL, ALTO_INICIAL, ALTO_MINIMO, ANCHO_COMPACTO, ANCHO_INICIAL, ANCHO_MINIMO,
-                    CARPETA_FUENTES, INTERVALO_REGISTRO, REVISION_AVISTAMIENTOS_S,
+                    CARPETA_FUENTES, INTERVALO_REGISTRO, MODO_KIOSCO, REVISION_AVISTAMIENTOS_S,
                     UMBRAL_CONFIANZA, URL_CAMARA, VIDEO_RESPALDO, obtener_ruta_sonido)
+from Componentes import Kiosco                          # bloqueo de atajos y gestos de Windows
 from Componentes.Narrador import Narrador               # voz de la aplicación (accesibilidad)
 from Componentes.Receptor import ReceptorAvistamientos  # avistamientos que detectó el servidor
 from Componentes.VideoEnVivo import MotorVideo          # video de la cámara (sin YOLO)
@@ -78,6 +80,7 @@ class PanelAves(Diseno, Narracion, Pasaporte, VistaInicio, VistaDetalle, VistaTr
 
         # ---------- Estado de la navegación ----------
         self.vista, self.ave_actual, self.admin = "inicio", None, False
+        self.usuario = None                 # quién ingresó al panel: {"id", "nombre", "rol"}
         self.trivia = None                  # progreso de la trivia en curso
         self.periodo_aves = "hoy"           # filtro de "Aves de hoy": hoy, semana, mes o anio
         self._compacto = False              # True con ventana angosta o texto grande
@@ -130,7 +133,13 @@ class PanelAves(Diseno, Narracion, Pasaporte, VistaInicio, VistaDetalle, VistaTr
         x = max(0, (self.app.winfo_screenwidth() - w) // 2)
         y = max(0, (self.app.winfo_screenheight() - h) // 2 - 20)
         self.app.geometry(f"{w}x{h}+{x}+{y}")
-        self.app.protocol("WM_DELETE_WINDOW", self.cerrar_app)
+        self.app.protocol("WM_DELETE_WINDOW", self._pedir_cierre)
+        self.bloqueo = None                 # bloqueo de atajos (solo en modo kiosco)
+        self.pantalla_camara = None         # segunda pantalla, si hay (solo en modo kiosco)
+        self._pantallas = None              # pantallas conectadas, para notar si cambian
+        self._fondo_cam = None              # fondo de la segunda pantalla sin la cámara
+        if MODO_KIOSCO:
+            self._activar_kiosco()
 
         self.temas = Estilo.registrar_temas(self.app.style)
         self.fuentes = Estilo.elegir_fuentes()
@@ -155,9 +164,11 @@ class PanelAves(Diseno, Narracion, Pasaporte, VistaInicio, VistaDetalle, VistaTr
 
         # ---------- Atajos y eventos globales ----------
         # F11 pantalla completa, Esc para salir de ella
-        self.app.bind("<F11>", lambda e: self.app.attributes(
-            "-fullscreen", not bool(self.app.attributes("-fullscreen"))))
-        self.app.bind("<Escape>", lambda e: self.app.attributes("-fullscreen", False))
+        # (en modo kiosco no existen: la app se queda siempre en pantalla completa)
+        if not MODO_KIOSCO:
+            self.app.bind("<F11>", lambda e: self.app.attributes(
+                "-fullscreen", not bool(self.app.attributes("-fullscreen"))))
+            self.app.bind("<Escape>", lambda e: self.app.attributes("-fullscreen", False))
         self.app.bind_all("<MouseWheel>", self._rueda)                  # scroll suave
         self.app.bind_all("<Enter>", self._voz_entrar, add="+")         # narrador al pasar el mouse
         self.app.bind_all("<Button-1>", self._voz_click, add="+")       # narrador al presionar
@@ -185,9 +196,11 @@ class PanelAves(Diseno, Narracion, Pasaporte, VistaInicio, VistaDetalle, VistaTr
         self.app.after(600, self._precargar)            # fotos y sonidos en segundo plano
         self.app.after(5000, self._vigilar_catalogo)    # ediciones hechas desde otro PC
         self.app.after(15000, self._vigilar_inactividad)  # nuevo visitante tras un rato sin uso
-        # La ventana de la cámara en vivo se abre al iniciar. No está en el menú: si se cierra,
+        # La ventana de la cámara en vivo se abre al iniciar (en modo kiosco, al tocar su botón o
+        # siempre en la segunda pantalla: ver _ubicar_pantallas). No está en el menú: si se cierra,
         # se vuelve a abrir desde Configuración ("Cámara en vivo")
-        self.app.after(1500, self.abrir_camara)
+        if not MODO_KIOSCO:
+            self.app.after(1500, self.abrir_camara)
 
     def _precargar(self):
         """En segundo plano decodifica las fotos y la duración de los sonidos de las aves:
@@ -324,7 +337,7 @@ class PanelAves(Diseno, Narracion, Pasaporte, VistaInicio, VistaDetalle, VistaTr
         if self.vista == "admin_edit" and not self._puede_salir():
             return                                      # hay cambios sin guardar y el personal canceló
         if not vista.startswith("admin"):
-            self.admin = False                          # salir del panel cierra la sesión del personal
+            self.admin, self.usuario = False, None      # salir del panel cierra la sesión del personal
         elif vista != "admin_login" and not self.admin:
             vista = "admin_login"
         # "Aves de hoy" siempre abre en el filtro "Hoy" (salvo al volver desde la ficha de un ave)
@@ -434,9 +447,99 @@ class PanelAves(Diseno, Narracion, Pasaporte, VistaInicio, VistaDetalle, VistaTr
         self.app.after(120000, self._vigilar_catalogo)
 
     # =================================================================
+    # Modo kiosco (python Interfaz.py --kiosco)
+    # =================================================================
+    def _activar_kiosco(self):
+        """Pantalla completa, siempre delante y sin atajos ni gestos para salir."""
+        self.ajustes_pantallas = Kiosco.leer_ajustes()
+        self.kiosco_ventana(self.app)
+        self.bloqueo = Kiosco.BloqueoTeclado()
+        self.bloqueo.iniciar()
+        self.app.bind_all("<ButtonRelease-1>", self._tocar_campo, add="+")   # teclado del panel
+        self.app.after(300, self._vigilar_kiosco)
+
+    def kiosco_ventana(self, ventana, pantalla=None):
+        """Deja una ventana en pantalla completa, sobre las demás y sin gestos de borde.
+        `pantalla`: en cuál (ver Kiosco.pantallas); sin ella, en la principal."""
+        if pantalla is None or pantalla[4]:
+            if ventana.overrideredirect():
+                ventana.overrideredirect(False)
+            ventana.attributes("-fullscreen", True)
+        else:
+            # "-fullscreen" de Tkinter siempre usa la pantalla principal: en otra se pone una
+            # ventana sin bordes del tamaño exacto de esa pantalla
+            x, y, ancho, alto, _ = pantalla
+            if ventana.attributes("-fullscreen"):
+                ventana.attributes("-fullscreen", False)
+            ventana.overrideredirect(True)
+            ventana.geometry(f"{ancho}x{alto}+{x}+{y}")
+        ventana.attributes("-topmost", True)
+        Kiosco.sin_gestos_de_borde(ventana)
+
+    def _ubicar_pantallas(self):
+        """Reparte las ventanas según las pantallas conectadas. Con dos: la app en una y, en la
+        otra, la cámara (o un fondo con el logo mientras no se ve la cámara). Se llama al
+        iniciar, al conectar o desconectar una pantalla y al cambiar los ajustes."""
+        self._pantallas = Kiosco.pantallas()
+        self._pantalla_app, self.pantalla_camara = Kiosco.repartir(
+            self._pantallas, self.ajustes_pantallas["intercambiar"])
+        abierta = self.camara_abierta()
+        if abierta:
+            self.cerrar_camara()
+        if self._fondo_cam is not None:
+            self._fondo_cam.destroy()
+            self._fondo_cam = None
+        self.kiosco_ventana(self.app, self._pantalla_app)
+        if self.pantalla_camara:
+            fondo = self._fondo_cam = tk.Toplevel(self.app, bg=self.p["VIDEO"])
+            fondo.protocol("WM_DELETE_WINDOW", lambda: None)
+            logo = self._cargar_logo()
+            if logo:
+                etiqueta = tk.Label(fondo, image=logo, bg=self.p["VIDEO"])
+                etiqueta.image = logo
+                etiqueta.place(relx=0.5, rely=0.5, anchor="center")
+            self.kiosco_ventana(fondo, self.pantalla_camara)
+            if abierta or self.ajustes_pantallas["camara_siempre"]:
+                self.abrir_camara(automatica=True)
+        self.app.lift()
+        self.app.focus_force()
+        self._mostrar_n_pantallas()
+
+    def _vigilar_kiosco(self):
+        """Cada segundo: acomoda las ventanas si se conectó o desconectó una pantalla y, si algo
+        logró minimizar o tapar la app, la vuelve a poner delante."""
+        try:
+            if Kiosco.pantallas() != self._pantallas:
+                self._ubicar_pantallas()
+            # La ventana que usa el visitante. Con dos pantallas es siempre la app: la cámara
+            # está en la otra y nunca le quita el lugar
+            una_sola = self.pantalla_camara is None and self.camara_abierta()
+            ventana = self._ventana_cam if una_sola else self.app
+            if ventana.state() in ("iconic", "withdrawn") or not Kiosco.en_primer_plano():
+                if self.pantalla_camara:
+                    self._fondo_cam.lift()
+                    if self.camara_abierta():
+                        self._ventana_cam.lift()
+                ventana.deiconify()
+                self.kiosco_ventana(ventana, self._pantalla_app)
+                ventana.lift()
+                ventana.focus_force()
+        except tk.TclError as error:
+            print(f"[AVISO] Modo kiosco: {error}")
+        self.app.after(1000, self._vigilar_kiosco)
+
+    # =================================================================
     # Cierre
     # =================================================================
+    def _pedir_cierre(self):
+        """La X de la ventana o Alt+F4. En modo kiosco se ignora: la app solo se cierra
+        desde el panel del personal ("Cerrar aplicación")."""
+        if not MODO_KIOSCO:
+            self.cerrar_app()
+
     def cerrar_app(self):
+        if self.bloqueo:
+            self.bloqueo.detener()
         self.cerrar_camara()
         self.receptor.detener()
         self.motor.detener()

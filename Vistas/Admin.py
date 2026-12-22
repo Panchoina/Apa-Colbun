@@ -2,7 +2,8 @@
 # Vistas/Admin.py — panel del personal.
 #
 # Contiene, por secciones:
-#   Acceso       pantalla de usuario y contraseña
+#   Acceso       pantalla de usuario y contraseña (se validan contra la tabla usuario de
+#                PostgreSQL; ver Negocio/Usuarios.py)
 #   Lista        todas las aves (activas e inactivas) para elegir cuál editar
 #   Servidor     IP del PC servidor (base de datos y video en vivo) y la detección que
 #                corre allá: IP de la cámara, umbral y votos (se mandan directo al
@@ -26,8 +27,11 @@ from tkinter import filedialog, messagebox
 import ttkbootstrap as ttk
 
 import Idiomas
-from Config import ADMIN_PASS, ADMIN_USER, CARPETA_IMAGENES, CARPETA_SONIDOS
-from Negocio import Ajustes, Catalogo, Conservacion, ConfigDeteccion, Database, Historial, Textos, Traductor
+from Componentes import Kiosco
+from Componentes.TecladoPantalla import TecladoPantalla
+from Componentes.Widgets import BarraDesplazamiento
+from Config import CARPETA_IMAGENES, CARPETA_SONIDOS, MODO_KIOSCO
+from Negocio import Ajustes, Catalogo, Conservacion, ConfigDeteccion, Database, Historial, Textos, Traductor, Usuarios
 from Negocio.Aves import (AVES, ESTADO_ACTIVA, aplicar_textos, aplicar_idioma_catalogo,
                           cargar_catalogo, reemplazar_catalogo)
 
@@ -35,9 +39,6 @@ from Negocio.Aves import (AVES, ESTADO_ACTIVA, aplicar_textos, aplicar_idioma_ca
 class VistaAdmin:
     """Panel del personal. Se entra desde Configuración → Zona del personal."""
 
-    # =================================================================
-    # Acceso
-    # =================================================================
     # =================================================================
     # Marco del panel: encabezado gris grafito, aviso y barra lateral
     # =================================================================
@@ -104,14 +105,23 @@ class VistaAdmin:
         # Abajo: quién inició sesión
         pie = tk.Frame(lateral, bg=p["ADM_SIDE"], padx=18, pady=16)
         pie.pack(side="bottom", fill="x")
+        self.boton(pie, self.t("admin_close_app"), self.confirmar_cierre, "suave", tam=10, padx=10, pady=7
+                   ).pack(side="bottom", fill="x", pady=(14, 0))
         tk.Label(pie, text=self.t("admin_session"), bg=p["ADM_SIDE"], fg=p["ADM_SUB"],
                  font=self.f(9)).pack(anchor="w")
-        tk.Label(pie, text=f"👤  {ADMIN_USER}", bg=p["ADM_SIDE"], fg=p["ADM_TXT"],
+        tk.Label(pie, text=f"👤  {self.usuario['nombre']}", bg=p["ADM_SIDE"], fg=p["ADM_TXT"],
                  font=self.f(11, True)).pack(anchor="w")
 
         area = tk.Frame(self.contenido, bg=p["BG"])
         area.pack(side="left", fill="both", expand=True)
         return area
+
+    def confirmar_cierre(self):
+        """Cierra la app desde el panel (en modo kiosco es la única forma de cerrarla)."""
+        if self.vista == "admin_edit" and not self._puede_salir():
+            return
+        if messagebox.askyesno(self.t("admin_close_title"), self.t("admin_close_ask"), parent=self.app):
+            self.cerrar_app()
 
     def _titulo_admin(self, parent, titulo, subtitulo=None, migas=None):
         """Título de una página del panel, con "migas de pan" opcionales
@@ -157,17 +167,103 @@ class VistaAdmin:
         e_pass.pack(pady=(2, 18))
 
         def ingresar(_=None):
-            # Credenciales provisorias de Config.py (pendiente: validar contra PostgreSQL)
-            if e_user.get() == ADMIN_USER and e_pass.get() == ADMIN_PASS:
-                self.admin = True
-                self.ir("admin_aves")
-            else:
+            # La consulta y bcrypt corren en un hilo: la pantalla no se congela si la base no responde
+            if str(b_ingresar.cget("state")) == "disabled":
+                return                                      # ya se está verificando
+            nombre, clave = e_user.get(), e_pass.get()
+            if not nombre.strip() or not clave:
                 self.toast_msg("✖ " + self.t("login_error"), 3000)
+                return
+            b_ingresar.configure(text=self.t("login_checking"), state="disabled")
 
-        self.boton(caja, self.t("login"), ingresar, "primario").pack(fill="x")
+            def trabajo():
+                usuario, error = None, "login_error"        # texto que se muestra si no ingresa
+                try:
+                    usuario = Usuarios.verificar(nombre, clave)
+                except Usuarios.SinTabla as e:
+                    print(f"[ERROR] {e}")
+                    error = "login_no_table"
+                except Exception as e:
+                    print(f"[ERROR] No se pudo verificar el usuario: {e}")
+                    error = "login_no_db"
+                self.en_interfaz(lambda: mostrar(usuario, error))
+
+            threading.Thread(target=trabajo, daemon=True).start()
+
+        def mostrar(usuario, error):
+            try:
+                if not b_ingresar.winfo_exists():
+                    return                                  # se salió de esta pantalla: no se ingresa
+            except tk.TclError:
+                return
+            if usuario:
+                self.admin, self.usuario = True, usuario
+                self.ir("admin_aves")
+                return
+            b_ingresar.configure(text=self.t("login"), state="normal")
+            e_pass.delete(0, "end")
+            self.toast_msg("✖ " + self.t(error), 3000 if error == "login_error" else 7000)
+
+        b_ingresar = self.boton(caja, self.t("login"), ingresar, "primario")
+        b_ingresar.pack(fill="x")
         e_pass.bind("<Return>", ingresar)                   # Enter también ingresa
         e_user.bind("<Return>", ingresar)
         e_user.focus_set()
+        if MODO_KIOSCO:                                     # equipo táctil: teclado dibujado por la app
+            caja.place_configure(rely=0.02, anchor="n")
+            TecladoPantalla(self.contenido, (e_user, e_pass), ingresar, p, self.f(13, True)
+                            ).place(relx=0.5, rely=0.99, anchor="s")
+
+    # =================================================================
+    # Teclado en pantalla del panel (solo en modo kiosco)
+    # =================================================================
+    def _tocar_campo(self, e):
+        """Al tocar un campo donde se puede escribir aparece el teclado; al tocar otra cosa
+        se oculta (salvo el propio teclado y la barra de desplazamiento)."""
+        if not self.vista.startswith("admin") or self.vista == "admin_login":
+            return                                          # el acceso tiene su propio teclado
+        w, teclado = e.widget, getattr(self, "_teclado", None)
+        try:
+            if not isinstance(w, tk.Misc) or not w.winfo_exists():
+                return                                      # lista desplegable, o la pantalla ya cambió
+            if teclado is not None and not teclado.winfo_exists():
+                teclado = self._teclado = None              # era de la pantalla anterior
+            if w.winfo_class() in ("TEntry", "TSpinbox", "Text"):
+                if str(w.cget("state")) == "normal":
+                    self._mostrar_teclado(w)
+                    return
+            elif isinstance(w, BarraDesplazamiento) or (teclado and str(w).startswith(str(teclado))):
+                return
+            if teclado:
+                self._ocultar_teclado()
+        except tk.TclError:
+            pass
+
+    def _mostrar_teclado(self, campo):
+        """Pone el teclado abajo. No tapa nada: el contenido se achica y se desplaza hasta
+        que el campo quede a la vista."""
+        teclado = getattr(self, "_teclado", None)
+        if teclado is None:
+            # Letra de tamaño fijo: con texto grande el teclado no dejaría espacio para el campo
+            fuente = (self.fuentes["texto"], 13, "bold")
+            teclado = self._teclado = TecladoPantalla(self.root, (campo,), None, self.p, fuente,
+                                                      al_ocultar=self._ocultar_teclado)
+            teclado.pack(side="bottom", fill="x", before=self.contenido)
+        teclado.campo = campo
+        self.app.update_idletasks()
+        d = self._desplazable
+        if d is not None and d.winfo_exists():
+            arriba = campo.winfo_rooty() - d.interior.winfo_rooty()
+            abajo = arriba + campo.winfo_height()
+            vista = d.medidas()[1]
+            if arriba < d.y or abajo > d.y + vista:
+                d.destino = None                            # detiene la animación de la rueda
+                d.mover_a(arriba - 12 if arriba < d.y else min(arriba - 12, abajo + 12 - vista))
+
+    def _ocultar_teclado(self):
+        if getattr(self, "_teclado", None) is not None:
+            self._teclado.destroy()
+            self._teclado = None
 
     # =================================================================
     # Lista de aves (tabla)
@@ -254,7 +350,7 @@ class VistaAdmin:
 
         # Resultado de "Probar conexión"
         self.lbl_prueba = tk.Label(caja, text="", bg=p["SURFACE"], fg=p["TEXT"],
-                                   font=self.f(11), justify="left")
+                                   font=self.f(11), wraplength=560, justify="left")
         self.lbl_prueba.pack(anchor="w", pady=(12, 0))
 
         fila = tk.Frame(caja, bg=p["SURFACE"])
@@ -264,8 +360,59 @@ class VistaAdmin:
         self.boton(fila, self.t("server_test"), self.probar_servidor, "suave",
                    tam=11).pack(side="right", padx=8)
 
+        if MODO_KIOSCO:
+            self._caja_pantallas(pagina)
         self._caja_deteccion(pagina)
         entrada.focus_set()
+
+    # ---------- Pantallas del equipo táctil (solo en modo kiosco) ----------
+    def _caja_pantallas(self, pagina):
+        """Cuándo se ve la cámara en la segunda pantalla y cuál es la pantalla de cada ventana.
+        Se aplica al instante y queda guardado en pantallas.json."""
+        p = self.p
+        caja = tk.Frame(pagina, bg=p["SURFACE"], highlightthickness=1, highlightbackground=p["BORDER"],
+                        padx=28, pady=22)
+        caja.pack(fill="x", pady=(16, 0))
+        tk.Label(caja, text="🖥  " + self.t("screens_title"), bg=p["SURFACE"], fg=p["TEXT"],
+                 font=self.f(16, titulo=True)).pack(anchor="w", pady=(0, 6))
+        self.lbl_pantallas = tk.Label(caja, bg=p["SURFACE"], fg=p["MUTED"], font=self.f(10),
+                                      wraplength=560, justify="left")
+        self.lbl_pantallas.pack(anchor="w")
+        self._mostrar_n_pantallas()
+
+        fila = tk.Frame(caja, bg=p["SURFACE"])
+        fila.pack(fill="x", pady=(14, 0))
+        self.v_cam_siempre = tk.BooleanVar(value=self.ajustes_pantallas["camara_siempre"])
+        self.interruptor_movil(fila, self.v_cam_siempre, lambda *_: self._cambiar_pantallas(
+            camara_siempre=self.v_cam_siempre.get()), p["SURFACE"]).pack(side="left")
+        tk.Label(fila, text=self.t("screens_always"), bg=p["SURFACE"], fg=p["TEXT"], font=self.f(11, True)
+                 ).pack(side="left", padx=(12, 0))
+        tk.Label(caja, text=self.t("screens_always_help"), bg=p["SURFACE"], fg=p["MUTED"], font=self.f(10),
+                 wraplength=560, justify="left").pack(anchor="w", pady=(6, 0))
+        self.boton(caja, self.t("screens_swap"), lambda: self._cambiar_pantallas(
+            intercambiar=not self.ajustes_pantallas["intercambiar"]), "suave", tam=11).pack(anchor="e", pady=(12, 0))
+
+    def _mostrar_n_pantallas(self):
+        """Cuántas pantallas ve la app (si esa sección del panel está abierta)."""
+        try:
+            if self.lbl_pantallas.winfo_exists():
+                self.lbl_pantallas.configure(text=self.t("screens_two" if self.pantalla_camara else "screens_one"))
+        except (tk.TclError, AttributeError):
+            pass
+
+    def _cambiar_pantallas(self, **cambios):
+        if "intercambiar" in cambios and not self.pantalla_camara:
+            self.toast_msg("ℹ " + self.t("screens_one"), 6000)
+            return
+        self.ajustes_pantallas.update(cambios)
+        try:
+            Kiosco.guardar_ajustes(self.ajustes_pantallas)
+        except OSError as error:
+            print(f"[ERROR] No se pudo guardar pantallas.json: {error}")
+            self.toast_msg("✖ " + self.t("screens_no_save"), 6000)
+        if cambios.get("camara_siempre") is False and self.camara_abierta():
+            self.cerrar_camara()                            # desde ahora se abre con su botón
+        self._ubicar_pantallas()
 
     # ---------- Detección (corre en el PC servidor) ----------
     def _caja_deteccion(self, pagina):
@@ -431,6 +578,8 @@ class VistaAdmin:
                     return
                 lineas = [("✔ " if base else "✖ ") + self.t("server_db_ok" if base else "server_db_fail"),
                           ("✔ " if video else "✖ ") + self.t("server_video_ok" if video else "server_video_fail")]
+                if not base:                            # el ingreso al panel se valida en la base
+                    lineas.append("⚠ " + self.t("server_lockout"))
                 todo_bien = base and video
                 self.lbl_prueba.configure(text="\n".join(lineas),
                                           fg=self.p["TEXT"] if todo_bien else self.p["CTA"])

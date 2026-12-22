@@ -4,11 +4,13 @@
 # Es la configuración del PC CLIENTE (la interfaz). La detección se configura en
 # servidor/Config.py, en el PC servidor.
 # Aquí están todas las rutas y valores que se pueden ajustar sin tocar el resto
-# del código: carpetas, cámara en vivo, carrusel y acceso del personal.
+# del código: carpetas, cámara en vivo y carrusel.
+# Los usuarios del panel del personal están en la base (ver Negocio/Usuarios.py).
 # =====================================================================
 import hashlib
 import os
 import re
+import sys
 
 from Negocio import Ajustes
 
@@ -62,17 +64,19 @@ SELLO_MIN_ACIERTOS = 4
 # Segundos sin que nadie toque la pantalla para borrar el pasaporte y volver al inicio
 INACTIVIDAD_REINICIO_S = 180
 
-# ---------- Acceso del personal ----------
-# Credenciales provisorias del panel de administrador.
-# Pendiente: validar contra PostgreSQL con la contraseña hasheada.
-ADMIN_USER = "admin"
-ADMIN_PASS = "admin"
-
 # ---------- Ventana ----------
 ANCHO_INICIAL, ALTO_INICIAL = 1100, 720     # tamaño con que abre la ventana
 ANCHO_MINIMO, ALTO_MINIMO = 820, 560        # tamaño mínimo permitido
 ANCHO_COMPACTO = 980                        # bajo este ancho el menú muestra solo íconos
 ANCHO_CAMARA, ALTO_CAMARA = 960, 600        # tamaño con que abre la ventana de la cámara en vivo
+
+# ---------- Modo kiosco (equipo táctil del parque; ver KIOSCO.md) ----------
+# Se activa abriendo la app con  python Interfaz.py --kiosco  (lo hace Iniciar_Kiosco.bat):
+# pantalla completa y sin Alt+F4, Alt+Tab ni tecla Windows. Sin --kiosco no se bloquea nada.
+MODO_KIOSCO = "--kiosco" in sys.argv[1:]
+# En modo kiosco, segundos sin tocar la pantalla para cerrar la sesión del personal: el
+# panel no debe quedar abierto para el visitante. Se pierde lo que no se haya guardado.
+INACTIVIDAD_PANEL_S = 600
 
 
 def obtener_ruta_sonido(nombre_archivo):

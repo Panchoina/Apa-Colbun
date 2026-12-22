@@ -1,6 +1,7 @@
 # CLIENTE (Interfaz.py):  pip install -r requirements.txt
 # Aquí NO hace falta ultralytics, supervision ni torch: la detección es del servidor.
 psycopg[binary]
+bcrypt
 pygame
 ttkbootstrap
 pillow
